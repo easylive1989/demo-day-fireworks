@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>寫字煙火｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+    --gold: #ffc94a;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+
+  /* 底部的輸入列：放在「全部範例」連結上方，兩者在 360px 寬也不會重疊 */
+  .dock {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: calc(44px + env(safe-area-inset-bottom));
+    display: flex; gap: 8px;
+    width: min(300px, calc(100% - 32px));
+  }
+  /* 在 iframe 裡「全部範例」連結隱藏了，輸入列可以再往下貼一點，把天空留給文字 */
+  .in-frame .dock { bottom: calc(14px + env(safe-area-inset-bottom)); }
+  .dock input {
+    flex: 1; min-width: 0; height: 44px; padding: 0 12px;
+    font: inherit; font-size: 16px; /* 16px 以上，iOS 點進去才不會自動放大畫面 */
+    color: var(--ink);
+    background: rgba(255, 255, 255, .08);
+    border: 1px solid rgba(255, 255, 255, .2);
+    border-radius: 10px;
+    outline: none;
+  }
+  .dock input:focus { border-color: var(--gold); }
+  .dock button {
+    height: 44px; padding: 0 18px;
+    font: inherit; font-size: 16px; font-weight: 600;
+    color: var(--deep); background: var(--gold);
+    border: 0; border-radius: 10px; cursor: pointer;
+  }
+  .dock button:active { transform: scale(.97); }
+  .dock button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>寫字煙火</h1>
+  <p>輸入最多六個字，按「發射」讓煙火拼出來</p>
+</div>
+<form class="dock" id="form" autocomplete="off">
+  <input id="word" type="text" maxlength="6" value="2027" aria-label="想讓煙火拼出的字" enterkeyhint="send" spellcheck="false">
+  <button type="submit">發射</button>
+</form>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 畫布每一格的像素數跟著螢幕密度（最多 2 倍），手機上才不會糊。
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+const hud = document.getElementById('hud');
+const form = document.getElementById('form');
+const input = document.getElementById('word');
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結。
+// 要在第一次 resize 之前判斷，因為輸入列的位置會跟著變，文字可用的範圍也跟著變。
+if (window.top !== window) {
+  document.getElementById('back').hidden = true;
+  document.documentElement.classList.add('in-frame');
+}
+
+let W = 0, H = 0, SCALE = 1;
+// 文字可以擺的垂直範圍：標題下方到輸入列上方，字才不會被輸入列蓋住
+const area = { top: 0, bottom: 0 };
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  area.top = Math.max(hud.getBoundingClientRect().bottom + 8, H * 0.06);
+  area.bottom = form.getBoundingClientRect().top - 12;
+  // 手機鍵盤打開時畫面會變很矮，這時就先用上半部，鍵盤收起後會再算一次
+  if (area.bottom - area.top < 60) { area.top = 0; area.bottom = Math.max(60, H * 0.6); }
+}
+addEventListener('resize', resize);
+resize();
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 500 : 1800;   // 一般火花的上限
+const MAX_POINTS = reduceMotion ? 220 : 450;       // 拼字用的光點上限
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// 爆炸閃光：漸層只在這裡畫一次到小畫布上，之後每幀直接貼圖，不必每幀重新建立漸層
+const glow = document.createElement('canvas');
+glow.width = glow.height = 128;
+{
+  const g = glow.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 240, 210, 1)');
+  grad.addColorStop(1, 'rgba(255, 240, 210, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+}
+
+// ---------- 把文字變成點 ----------
+// 做法：把字用粗體畫在一張看不見的畫布上，再像篩子一樣每隔幾格檢查「這格有沒有墨水」，
+// 有墨水的格子就是一個光點的目標位置。
+const textCanvas = document.createElement('canvas');
+const tctx = textCanvas.getContext('2d', { willReadFrequently: true });
+// 先列英文系統字型，再列中文字型：英數字用前者，中文字瀏覽器會自動往後找到中文字型
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+
+function textPoints(str) {
+  const areaW = Math.max(40, W * 0.8);
+  const areaH = Math.max(40, (area.bottom - area.top) * 0.8);
+  // 先用可用高度當字級，量出寬度後若太寬就等比例縮小，中英文都適用
+  let size = areaH;
+  tctx.font = `bold ${size}px ${FONT}`;
+  const measured = tctx.measureText(str).width || 1;
+  if (measured > areaW) size = size * areaW / measured;
+  size = Math.max(12, size);
+
+  const font = `bold ${size}px ${FONT}`;
+  tctx.font = font;
+  const tw = Math.ceil(tctx.measureText(str).width) + 4;
+  const th = Math.ceil(size * 1.25) + 4;
+  textCanvas.width = tw;      // 改畫布尺寸會清空內容、也會重設字型，所以下面要再設一次
+  textCanvas.height = th;
+  tctx.font = font;
+  tctx.textAlign = 'center';
+  tctx.textBaseline = 'middle';
+  tctx.fillStyle = '#fff';
+  tctx.fillText(str, tw / 2, th / 2);
+  const data = tctx.getImageData(0, 0, tw, th).data;
+
+  // 格子間距跟著字的大小走；點太多就把格子放大一格再篩一次，直到不超過上限
+  let step = Math.max(2, Math.round(size / 24));
+  let pts;
+  for (;;) {
+    pts = [];
+    const start = Math.floor(step / 2);
+    for (let y = start; y < th; y += step) {
+      for (let x = start; x < tw; x += step) {
+        // 每個像素 4 個值（紅綠藍透明），第 4 個是透明度，大於一半就算「有墨水」
+        if (data[(y * tw + x) * 4 + 3] > 128) pts.push({ dx: x - tw / 2, dy: y - th / 2 });
+      }
+    }
+    if (pts.length <= MAX_POINTS) break;
+    step++;
+  }
+  // 點的大小跟著格子間距：格子越疏，點畫大一點才連得成筆畫
+  return { pts, dot: Math.max(1.2, Math.min(2.8, step * 0.42)) };
+}
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.045;   // 每幀往下加的速度
+const FLY = 70;          // 光點從爆炸點飛到定位大約需要的幀數
+const HOLD = 90;         // 拼好之後停留閃爍 1.5 秒（60 幀 = 1 秒）
+const FALL = 80;         // 放手後往下掉、淡出的幀數
+const rockets = [];
+const particles = [];    // 一般火花
+const glyphs = [];       // 拼字用的光點
+const flashes = [];
+let frame = 0;           // 物理步數，當作時鐘用
+let currentShow = null;
+
+function launch(tx, ty, extra) {
+  // 從畫面底部射向 (tx, ty)：用「上升到最高點剛好停住」反推初速度
+  ty = Math.min(ty, H * 0.75);
+  const x = tx + rand(-40, 40) * SCALE;
+  const vy = -Math.sqrt(2 * GRAVITY * Math.max(1, H - ty));
+  const frames = -vy / GRAVITY;
+  const r = { x, y: H, vx: (tx - x) / frames, vy, color: pick(COLORS), delay: 0, ...extra };
+  rockets.push(r);
+  return r;
+}
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, px: x, py: y, vx, vy, life: 0, ...opts });
+}
+
+function burst(r, count) {
+  const speed = rand(3, 4) * SCALE;
+  for (let i = 0; i < count; i++) {
+    // 在球面上平均取方向，再投影到平面：中間密、邊緣疏，看起來才像立體的球
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * Math.sqrt(1 - Math.random() ** 2);
+    spark(r.x, r.y, Math.cos(a) * s, Math.sin(a) * s,
+      { color: r.color, maxLife: rand(50, 75), drag: 0.965, g: 1, size: 1.8, trail: Math.random() < 0.5 });
+  }
+  flashes.push({ x: r.x, y: r.y, life: 1 });
+}
+
+// 發射一組拼字煙火
+function fireText(str) {
+  str = str.trim() || '2027';
+  const { pts, dot } = textPoints(str);
+  if (!pts.length) return;
+
+  // 上一組字還在天上的話先放手讓它落下，新字才不會疊在一起
+  if (currentShow && currentShow.releaseAt > frame) currentShow.releaseAt = frame;
+
+  // 把點由左到右排好再切成幾段，每段交給一支火箭：同一個字的光點顏色一致，
+  // 火箭也會在自己那段的正下方炸開，光點飛的距離短、看起來比較整齊
+  pts.sort((a, b) => a.dx - b.dx);
+  const n = Math.min(4, Math.max(2, Array.from(str).length));
+  const palette = COLORS.slice().sort(() => Math.random() - 0.5);
+  const show = { releaseAt: Infinity, remaining: 0, dot };
+  currentShow = show;
+  const cy = (area.top + area.bottom) / 2;
+  for (let k = 0; k < n; k++) {
+    const chunk = pts.slice(Math.floor(k * pts.length / n), Math.floor((k + 1) * pts.length / n));
+    if (!chunk.length) continue;
+    let sum = 0;
+    for (const p of chunk) sum += p.dx;
+    show.remaining++;
+    launch(W / 2 + sum / chunk.length, cy + rand(-15, 15) * SCALE,
+      { show, chunk, color: palette[k % palette.length], delay: k * 8 + Math.floor(rand(0, 6)) });
+  }
+}
+
+// 火箭炸開：拼字火箭把自己那段的點變成光點，一般火箭就是普通的牡丹
+function explode(r) {
+  if (!r.show) { burst(r, reduceMotion ? 40 : 110); return; }
+  const show = r.show;
+  if (frame >= show.releaseAt) {
+    // 這組字已經被新的字取代，就當一般煙火炸掉
+    burst(r, reduceMotion ? 30 : 60);
+  } else {
+    for (const p of r.chunk) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rand(1, 4) * SCALE;
+      glyphs.push({ show, dx: p.dx, dy: p.dy, x: r.x, y: r.y, px: r.x, py: r.y,
+        vx: Math.cos(a) * s, vy: Math.sin(a) * s, age: 0, fall: -1, color: r.color, phase: Math.random() * 6.28 });
+    }
+    // 外圈再噴一點普通火花，炸開的瞬間比較有氣勢
+    burst(r, reduceMotion ? 10 : 30);
+  }
+  show.remaining--;
+  // 最後一支火箭炸開後開始計時：飛到定位 + 停留，時間到就一起放手
+  if (show.remaining <= 0 && show.releaseAt === Infinity) show.releaseAt = frame + FLY + HOLD;
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  frame++;
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    const R = 140 * SCALE;
+    ctx.globalAlpha = 0.18 * f.life;
+    ctx.drawImage(glow, f.x - R, f.y - R, R * 2, R * 2);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    if (r.delay > 0) { r.delay--; continue; }   // 一組火箭錯開幾幀發射，比較自然
+    r.x += r.vx; r.y += r.vy; r.vy += GRAVITY;
+    spark(r.x, r.y, rand(-0.3, 0.3), rand(0.5, 1.2), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    ctx.fillStyle = '#fff1d6';
+    ctx.fillRect(r.x - 1.5, r.y - 1.5, 3, 3);
+    if (r.vy >= 0) { explode(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y;
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) { particles.splice(i, 1); continue; }
+    ctx.globalAlpha = Math.min(1, t * 1.6);
+    if (p.trail) {
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // 拼字光點的目標每幀用當下的畫面中心重算：手機鍵盤收起、視窗改變大小時，字會自己移回中間
+  const cx = W / 2;
+  const cy = (area.top + area.bottom) / 2;
+  ctx.lineWidth = 1.6;
+  for (let i = glyphs.length - 1; i >= 0; i--) {
+    const g = glyphs[i];
+    const dot = g.show.dot;
+    g.px = g.x; g.py = g.y;
+    g.age++;
+    if (frame < g.show.releaseAt) {
+      // 前半段像一般煙火往外噴（速度一直衰減），同時被目標點拉過去；
+      // 拉力從 0 慢慢變大，所以會先散開、再「聚」成字
+      const pull = Math.min(0.14, g.age * 0.0035);
+      g.vx *= 0.9; g.vy *= 0.9;
+      g.x += g.vx + (cx + g.dx - g.x) * pull;
+      g.y += g.vy + (cy + g.dy - g.y) * pull;
+      ctx.fillStyle = g.color;
+      if (g.age < FLY) {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = g.color;
+        ctx.beginPath(); ctx.moveTo(g.px, g.py); ctx.lineTo(g.x, g.y); ctx.stroke();
+      } else {
+        // 停留時用正弦波讓每個點以不同節奏忽明忽暗，像在閃爍
+        ctx.globalAlpha = 0.6 + 0.4 * Math.sin(frame * 0.22 + g.phase);
+      }
+      ctx.beginPath(); ctx.arc(g.x, g.y, dot, 0, Math.PI * 2); ctx.fill();
+    } else {
+      if (g.fall < 0) {
+        // 剛放手：給一點隨機的初速度，字才會「散掉」而不是整塊往下滑
+        g.fall = 0;
+        g.vx = rand(-0.5, 0.5) * SCALE;
+        g.vy = rand(-0.8, 0.2) * SCALE;
+      }
+      g.fall++;
+      g.vx *= 0.98;
+      g.vy = g.vy * 0.98 + GRAVITY * 0.6;
+      g.x += g.vx; g.y += g.vy;
+      const t = 1 - g.fall / FALL;
+      if (t <= 0) { glyphs.splice(i, 1); continue; }
+      ctx.globalAlpha = t;
+      ctx.strokeStyle = g.color;
+      ctx.lineWidth = dot;
+      ctx.beginPath(); ctx.moveTo(g.px, g.py); ctx.lineTo(g.x, g.y); ctx.stroke();
+      ctx.lineWidth = 1.6;
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+let lastTouch = -Infinity;
+function touched() {
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+}
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();   // 不要真的送出表單、重新整理頁面
+  touched();
+  // 手機上收起鍵盤，天空才看得到整組字
+  if (matchMedia('(pointer: coarse)').matches) input.blur();
+  fireText(input.value);
+});
+// 正在打字時也算有人在操作，自動輪播先暫停
+input.addEventListener('input', touched);
+input.addEventListener('focus', touched);
+
+// 點天空：放一發普通煙火
+canvas.addEventListener('pointerdown', (e) => {
+  touched();
+  launch(e.clientX, e.clientY);
+});
+
+// 沒人操作 6 秒後，自己輪流拼出幾組字，嵌在作品頁裡也不會是一片黑
+const IDLE_WORDS = ['2027', '新年快樂', 'Claude'];
+let idleIndex = 1;
+let lastAuto = performance.now();
+if (!reduceMotion) {
+  setInterval(() => {
+    const now = performance.now();
+    if (document.hidden || now - lastTouch < 6000 || now - lastAuto < 7000) return;
+    fireText(IDLE_WORDS[idleIndex % IDLE_WORDS.length]);
+    idleIndex++;
+    lastAuto = now;
+  }, 500);
+}
+// 一打開就先拼一次預設的字
+setTimeout(() => fireText('2027'), 300);
+</script>
+</body>
+</html>

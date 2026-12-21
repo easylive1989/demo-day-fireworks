@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>仙女棒｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  /* 光軌畫布在下面，只負責顯示；手指的事件都交給上面的火花畫布 */
+  #trail { pointer-events: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+</style>
+</head>
+<body>
+<canvas id="trail"></canvas>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>仙女棒</h1>
+  <p>按住拖曳，用火花在夜空寫字或畫圖</p>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 兩張畫布疊在一起：
+//   下面的 trail 畫「長曝光光軌」，要三、四秒才淡掉；
+//   上面的 sky 畫火花，每一步擦掉一大半，所以火花一閃即逝。
+// 兩種淡出速度差很多，分開兩張畫才不會互相干擾。
+const trailCanvas = document.getElementById('trail');
+const tctx = trailCanvas.getContext('2d');
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, SCALE = 1;
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_SPARKS = reduceMotion ? 350 : 1600;
+
+// 筆尖、光軌、火花的狀態
+const pointers = new Map();   // pointerId → 筆尖；可以好幾根手指同時揮
+const segments = [];          // 光軌線段，依時間先後排列
+const sparks = [];
+let ghost = null;             // 沒人玩時自動寫字的「隱形仙女棒」
+let ghostWait = 0;            // 自動示範之間的停頓（步數）
+let ghostTurn = 0;            // 輪流寫「2027」和愛心
+let stepCount = 0;
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 火花大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  for (const [c, g] of [[canvas, ctx], [trailCanvas, tctx]]) {
+    c.width = W * dpr; c.height = H * dpr;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  // 光軌記的是 CSS px 座標，每幀都會整張重畫，所以改變大小後不必清掉，手機轉向時字也不會消失
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結
+if (window.top !== window) document.getElementById('back').hidden = true;
+
+const GRAVITY = 0.045;
+const TRAIL_LIFE = 3.6 * 60;  // 光軌存活 3.6 秒（以步數計）
+const MAX_SEGMENTS = 4000;
+// 仙女棒是鐵粉燃燒，火花偏白金色，而不是煙火的金屬鹽顏色
+const SPARK_COLORS = ['#ffffff', '#fff3d1', '#ffe39a', '#ffc94a'];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// 光暈貼圖：先在小畫布上畫好一次放射漸層，之後每步直接貼上去，
+// 不必每一幀都 new 一個漸層物件，手機上比較省。
+function makeGlow(r, g, b) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const grad = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+  grad.addColorStop(0.25, `rgba(${r}, ${g}, ${b}, 0.45)`);
+  grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+  x.fillStyle = grad;
+  x.fillRect(0, 0, 64, 64);
+  return c;
+}
+const GLOW = makeGlow(255, 214, 150);
+
+// ---------- 火花 ----------
+function spark(x, y, vx, vy, gen) {
+  if (sparks.length >= MAX_SPARKS) return;
+  sparks.push({
+    x, y, vx, vy, life: 0, gen, forked: false,
+    // 第二代（分岔出來的）火花更短命
+    maxLife: gen ? rand(4, 8) : rand(8, 16),
+    color: pick(SPARK_COLORS),
+  });
+}
+
+// 一根筆尖（手指或自動示範）在這一步的工作：留下光軌、噴火花、畫光點
+function burn(tip) {
+  const dx = tip.x - tip.lx, dy = tip.y - tip.ly;
+  const dist = Math.hypot(dx, dy);
+  if (tip.pen && dist > 0.5) {
+    segments.push({ x1: tip.lx, y1: tip.ly, x2: tip.x, y2: tip.y, born: stepCount });
+    if (segments.length > MAX_SEGMENTS) segments.shift();
+  }
+  // 靜止時也會冒火花；揮得越快冒越多，而且沿著這一步走過的線段平均撒開，
+  // 快速揮動時火花才不會斷成一團一團
+  const base = reduceMotion ? 2 : 6;
+  const n = Math.min(base + 8, base + Math.floor(dist / (6 * SCALE)));
+  for (let i = 0; i < n; i++) {
+    const k = Math.random();
+    const a = Math.random() * Math.PI * 2;
+    const s = rand(1.5, 4.5) * SCALE;
+    spark(tip.lx + dx * k, tip.ly + dy * k, Math.cos(a) * s, Math.sin(a) * s, 0);
+  }
+  // 筆尖：一團光暈加一個白色亮點
+  const g = 46 * SCALE;
+  ctx.globalAlpha = 0.9;
+  ctx.drawImage(GLOW, tip.x - g / 2, tip.y - g / 2, g, g);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(tip.x, tip.y, 2.2 * SCALE, 0, Math.PI * 2); ctx.fill();
+  tip.lx = tip.x; tip.ly = tip.y;
+}
+
+// ---------- 自動示範：沿著「2027」或愛心的路徑寫字 ----------
+// Catmull-Rom 曲線：給幾個控制點，就能畫出穿過每一點的平滑曲線，
+// 數字的形狀只要描幾個點就好，不用手算貝茲曲線。
+function smooth(pts, per = 10) {
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+    for (let k = 0; k < per; k++) {
+      const t = k / per, t2 = t * t, t3 = t2 * t;
+      const f = (a, b, c, d) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (3 * b - a - 3 * c + d) * t3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+// 數字畫在寬 1、高 1.6 的格子裡。每個數字是一筆畫完的，
+// 由幾「段」平滑曲線接起來，段和段之間是尖角（像 2 的底部、7 的轉角）。
+function zeroPoints() {
+  const pts = [];
+  // 從頂端開始逆時針繞一圈多一點點，收筆處才接得起來
+  for (let i = 0; i <= 40; i++) {
+    const a = -Math.PI / 2 - (i / 40) * Math.PI * 2.06;
+    pts.push([0.5 + 0.46 * Math.cos(a), 0.8 + 0.8 * Math.sin(a)]);
+  }
+  return pts;
+}
+const DIGITS = {
+  '2': [
+    [[0.08, 0.42], [0.2, 0.1], [0.52, 0], [0.84, 0.12], [0.94, 0.42], [0.78, 0.78], [0.42, 1.15], [0.04, 1.6]],
+    [[0.04, 1.6], [1, 1.6]],
+  ],
+  '0': [zeroPoints()],
+  '7': [
+    [[0, 0], [1, 0]],
+    [[1, 0], [0.64, 0.7], [0.4, 1.6]],
+  ],
+};
+
+function yearStrokes() {
+  const text = '2027';
+  const cell = 1.35;                       // 每個字佔的寬度（含字距）
+  const total = cell * (text.length - 1) + 1;
+  // 字的大小同時受寬和高限制，直式手機和橫式桌機都放得下
+  const unit = Math.min(W * 0.8 / total, H * 0.34 / 1.6);
+  const ox = (W - total * unit) / 2;
+  const oy = H * 0.45 - 0.8 * unit;
+  return [...text].map((ch, i) => {
+    const stroke = [];
+    for (const part of DIGITS[ch]) {
+      const pts = smooth(part);
+      // 後一段的起點就是前一段的終點，跳過重複的那一點
+      for (let k = stroke.length ? 1 : 0; k < pts.length; k++) {
+        stroke.push({ x: ox + (i * cell + pts[k][0]) * unit, y: oy + pts[k][1] * unit });
+      }
+    }
+    return stroke;
+  });
+}
+
+function heartStrokes() {
+  // 心形參數式：x = 16sin³t，y = 13cos t − 5cos2t − 2cos3t − cos4t
+  // 數學座標 y 朝上、螢幕 y 朝下，所以 y 要加負號翻過來
+  const r = Math.min(W, H) * 0.3 / 17;
+  const cx = W / 2, cy = H * 0.42;
+  const pts = [];
+  for (let i = 0; i <= 120; i++) {
+    const t = (i / 120) * Math.PI * 2;
+    const x = 16 * Math.sin(t) ** 3;
+    const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+    pts.push({ x: cx + x * r, y: cy - y * r });
+  }
+  return [pts];
+}
+
+// 把折線換算成「累積長度」，之後就能用「走了幾 px」直接查出位置
+function makeTrack(pts) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  return { pts, cum, len: cum[cum.length - 1] };
+}
+
+function startGhost() {
+  if (W < 50 || H < 50) return;   // iframe 還沒有尺寸時先不畫，避免算出 NaN
+  const strokes = ghostTurn++ % 2 === 0 ? yearStrokes() : heartStrokes();
+  const tracks = strokes.map(makeTrack);
+  const inkLen = tracks.reduce((sum, t) => sum + t.len, 0);
+  // 不管畫面大小，整個圖案都在約 2.8 秒內寫完，光軌才來得及同時亮著
+  const speed = Math.max(4 * SCALE, inkLen / (2.8 * 60));
+  const legs = [];
+  let cur = strokes[0][0];
+  for (let i = 0; i < strokes.length; i++) {
+    // 筆畫之間「提筆」移動：火花照樣冒，但不留光軌，移動也快一點
+    legs.push({ track: makeTrack([cur, strokes[i][0]]), pen: false, speed: speed * 2.5 });
+    legs.push({ track: tracks[i], pen: true, speed });
+    cur = strokes[i][strokes[i].length - 1];
+  }
+  const s = strokes[0][0];
+  ghost = { legs, li: 0, d: 0, seg: 0, tip: { x: s.x, y: s.y, lx: s.x, ly: s.y, pen: false } };
+}
+
+function updateGhost() {
+  if (!ghost) return;
+  if (pointers.size) { ghost = null; return; }   // 有人在玩，示範就讓位
+  let leg = ghost.legs[ghost.li];
+  ghost.d += leg.speed;
+  // 這一步可能跨過一整段（例如長度為 0 的提筆移動），用 while 一路往下扣
+  while (ghost.d >= leg.track.len) {
+    ghost.d -= leg.track.len;
+    ghost.li++;
+    ghost.seg = 0;
+    if (ghost.li >= ghost.legs.length) {
+      ghost = null;
+      ghostWait = 110;   // 寫完停約 1.8 秒，讓光軌慢慢淡掉再寫下一個
+      return;
+    }
+    leg = ghost.legs[ghost.li];
+  }
+  const { pts, cum } = leg.track;
+  while (cum[ghost.seg + 1] < ghost.d) ghost.seg++;
+  const a = pts[ghost.seg], b = pts[ghost.seg + 1];
+  const segLen = cum[ghost.seg + 1] - cum[ghost.seg];
+  const k = segLen > 0 ? (ghost.d - cum[ghost.seg]) / segLen : 0;
+  ghost.tip.x = a.x + (b.x - a.x) * k;
+  ghost.tip.y = a.y + (b.y - a.y) * k;
+  ghost.tip.pen = leg.pen;
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  let stepped = false;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; stepped = true; }
+  // 光軌整張重畫，一幀畫一次就夠了，不必每一步都畫
+  if (stepped) drawTrail();
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  stepCount++;
+  // 火花層：每一步擦掉 35%，火花只會留下很短的尾巴
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.65 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.35)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  // 沒人玩、上一次示範也結束了 → 等一下再開始下一次
+  if (!ghost && !pointers.size) {
+    if (ghostWait > 0) ghostWait--;
+    else if (!reduceMotion && !document.hidden && performance.now() - lastTouch > 5000) startGhost();
+  }
+  updateGhost();
+  for (const tip of pointers.values()) burn(tip);
+  if (ghost) burn(ghost.tip);
+
+  // 光軌是照時間排的，過期的一定在最前面
+  while (segments.length && stepCount - segments[0].born > TRAIL_LIFE) segments.shift();
+
+  ctx.lineCap = 'round';
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.vx *= 0.9;
+    p.vy = p.vy * 0.9 + GRAVITY * 0.6;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    // 分岔：仙女棒的鐵粉飛到一半會再爆開，變成兩三根更細的小火花，看起來像樹枝
+    if (!p.gen && !p.forked && p.life > p.maxLife * 0.45 && Math.random() < 0.3) {
+      p.forked = true;
+      const heading = Math.atan2(p.vy, p.vx);
+      const sp = Math.hypot(p.vx, p.vy);
+      const n = Math.random() < 0.5 ? 2 : 3;
+      for (let k = 0; k < n; k++) {
+        const a = heading + rand(-1.1, 1.1);
+        const s = sp * rand(0.6, 1.1) + 0.6 * SCALE;
+        spark(p.x, p.y, Math.cos(a) * s, Math.sin(a) * s, 1);
+      }
+    }
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) {
+      // 順序不重要，拿最後一個補進來比 splice 省力
+      sparks[i] = sparks[sparks.length - 1];
+      sparks.pop();
+      continue;
+    }
+    ctx.globalAlpha = t;
+    ctx.strokeStyle = p.color;
+    ctx.lineWidth = p.gen ? 0.8 : 1.3;
+    // 沿著速度方向往回拉一小段，畫成細細的一條，而不是一顆點
+    ctx.beginPath();
+    ctx.moveTo(p.x - p.vx * 2.5, p.y - p.vy * 2.5);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 光軌不用 destination-out 慢慢擦：擦得很慢時，透明度只有 0～255 的整數，
+// 最後幾格會「擦不掉」，留下永遠不消失的淡淡殘影。
+// 所以改成記住每條線段的出生時間，每一幀清空再依年齡重畫，淡出又準又乾淨。
+// 年齡相近的線段分成同一組一起畫，一幀只要畫十幾次，不必每段各畫一次。
+const BUCKETS = 16;
+function drawTrail() {
+  tctx.clearRect(0, 0, W, H);
+  if (!segments.length) return;
+  tctx.lineCap = 'round';
+  tctx.lineJoin = 'round';
+  const bucketOf = (s) => Math.min(BUCKETS - 1, Math.floor((stepCount - s.born) / TRAIL_LIFE * BUCKETS));
+  let i = 0;
+  while (i < segments.length) {
+    const b = bucketOf(segments[i]);
+    tctx.beginPath();
+    while (i < segments.length && bucketOf(segments[i]) === b) {
+      const s = segments[i];
+      tctx.moveTo(s.x1, s.y1);
+      tctx.lineTo(s.x2, s.y2);
+      i++;
+    }
+    // 亮度用 1 − 年齡²：剛畫的那段長時間保持亮，快到期才很快淡掉，像長曝光照片
+    const age = (b + 0.5) / BUCKETS;
+    const a = 1 - age * age;
+    tctx.globalAlpha = a * 0.25;
+    tctx.strokeStyle = '#ffb347';
+    tctx.lineWidth = 7 * SCALE;
+    tctx.stroke();
+    tctx.globalAlpha = a;
+    tctx.strokeStyle = '#fff1d6';
+    tctx.lineWidth = 1.8 * SCALE;
+    tctx.stroke();
+  }
+  tctx.globalAlpha = 1;
+}
+
+// ---------- 互動 ----------
+const hud = document.getElementById('hud');
+let lastTouch = -Infinity;
+
+canvas.addEventListener('pointerdown', (e) => {
+  // 抓住這根手指：就算滑出畫布，後續移動也會送到這裡
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 有些瀏覽器不支援，不影響使用 */ }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, pen: true });
+  ghost = null;
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+});
+canvas.addEventListener('pointermove', (e) => {
+  const tip = pointers.get(e.pointerId);
+  if (!tip) return;   // 滑鼠沒按住時移動，不算在揮
+  tip.x = e.clientX; tip.y = e.clientY;
+  lastTouch = performance.now();
+});
+function release(e) {
+  if (pointers.delete(e.pointerId)) lastTouch = performance.now();
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('lostpointercapture', release);
+// 長按時不要跳出右鍵選單，才不會打斷揮舞
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// 一打開就先示範一次（減少動態效果時只示範這一次，之後不自動播放）
+startGhost();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

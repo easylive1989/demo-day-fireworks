@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>菊花與牡丹｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>菊花與牡丹</h1>
+  <p>點畫面任何地方，煙火會飛到那裡炸開</p>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 畫布每一格的像素數跟著螢幕密度（最多 2 倍），手機上才不會糊。
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, SCALE = 1;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結
+if (window.top !== window) document.getElementById('back').hidden = true;
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 600 : 2600;
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.045;   // 每幀往下加的速度
+const rockets = [];
+const particles = [];
+const flashes = [];
+
+function launch(tx, ty) {
+  // 從畫面底部射向 (tx, ty)：用「上升到最高點剛好停住」反推初速度
+  ty = Math.min(ty, H * 0.75);
+  const x = tx + rand(-40, 40);
+  const vy = -Math.sqrt(2 * GRAVITY * (H - ty));
+  const frames = -vy / GRAVITY;
+  rockets.push({ x, y: H, vx: (tx - x) / frames, vy, color: pick(COLORS), type: pick(['peony', 'chrysanthemum', 'willow']) });
+}
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, px: x, py: y, vx, vy, life: 0, ...opts });
+}
+
+function burst(r) {
+  const count = r.type === 'willow' ? 90 : 120;
+  const speed = (r.type === 'willow' ? 2.6 : rand(3.2, 4.4)) * SCALE;
+  for (let i = 0; i < count; i++) {
+    // 在球面上平均取方向，再投影到平面：中間密、邊緣疏，看起來才像立體的球
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * Math.sqrt(1 - Math.random() ** 2);
+    const base = { vx: Math.cos(a) * s, vy: Math.sin(a) * s };
+    if (r.type === 'peony') {
+      spark(r.x, r.y, base.vx, base.vy, { color: r.color, maxLife: rand(55, 75), drag: 0.965, g: 1, size: 2.2 });
+    } else if (r.type === 'chrysanthemum') {
+      spark(r.x, r.y, base.vx, base.vy, { color: r.color, maxLife: rand(70, 90), drag: 0.97, g: 1, trail: true, size: 1.6 });
+    } else {
+      // 柳：金色、拖很長、往下垂
+      spark(r.x, r.y, base.vx, base.vy, { color: '#ffc94a', maxLife: rand(120, 160), drag: 0.985, g: 0.55, trail: true, size: 1.2, flicker: true });
+    }
+  }
+  flashes.push({ x: r.x, y: r.y, life: 1, color: r.color });
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    const glow = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, 140);
+    glow.addColorStop(0, `rgba(255, 240, 210, ${0.18 * f.life})`);
+    glow.addColorStop(1, 'rgba(255, 240, 210, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(f.x - 140, f.y - 140, 280, 280);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.x += r.vx; r.y += r.vy; r.vy += GRAVITY;
+    spark(r.x, r.y, rand(-0.3, 0.3), rand(0.5, 1.2), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    ctx.fillStyle = '#fff1d6';
+    ctx.fillRect(r.x - 1.5, r.y - 1.5, 3, 3);
+    if (r.vy >= 0) { burst(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y;
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) { particles.splice(i, 1); continue; }
+    let alpha = Math.min(1, t * 1.6);
+    if (p.flicker && Math.random() < 0.25) alpha *= 0.3;
+    ctx.globalAlpha = alpha;
+    if (p.trail) {
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+const hud = document.getElementById('hud');
+let lastTouch = -Infinity;
+canvas.addEventListener('pointerdown', (e) => {
+  launch(e.clientX, e.clientY);
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+});
+
+// 沒人操作時自己放，嵌在作品頁裡也不會是一片黑
+if (!reduceMotion) {
+  setInterval(() => {
+    if (document.hidden || performance.now() - lastTouch < 5000) return;
+    launch(rand(W * 0.15, W * 0.85), rand(H * 0.15, H * 0.45));
+  }, 1100);
+}
+launch(W * 0.5, H * 0.3);
+</script>
+</body>
+</html>

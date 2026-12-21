@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>十個範例煙火｜年終 Demo Day</title>
+<meta name="description" content="Claude Community Taiwan 年終 Demo Day「新年煙火」主題的十個範例，每個都是一個獨立的 HTML 檔。">
+<link rel="icon" href="favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+    --line: rgba(244, 239, 230, .12);
+    --sodium: #ffc94a;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--deep); }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: radial-gradient(140% 60% at 50% 0%, var(--night), var(--deep) 75%) no-repeat;
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+    line-height: 1.6;
+  }
+  a { color: inherit; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 28px 20px 56px; }
+  .brand { font-size: 13px; color: var(--muted); text-decoration: none; }
+  .hero { display: grid; gap: 24px; align-items: center; margin: 22px 0 40px; }
+  @media (min-width: 760px) { .hero { grid-template-columns: 1fr 1fr; } }
+  h1 { margin: 0 0 12px; font-size: clamp(30px, 6vw, 44px); line-height: 1.2; font-weight: 700; }
+  .lede { margin: 0; color: var(--muted); max-width: 34em; }
+  .lede + .lede { margin-top: 10px; }
+  .cta {
+    display: inline-block; margin-top: 18px; padding: 10px 18px; border-radius: 999px;
+    background: var(--sodium); color: #231a00; font-weight: 600; text-decoration: none;
+  }
+  .stage {
+    position: relative; height: 300px; border-radius: 14px; overflow: hidden;
+    border: 1px solid var(--line); background: var(--deep);
+  }
+  .stage iframe { width: 100%; height: 100%; border: 0; display: block; }
+  .list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  .item {
+    display: grid; grid-template-columns: 14px 1fr auto; gap: 4px 14px; align-items: baseline;
+    padding: 16px 4px; border-bottom: 1px solid var(--line);
+  }
+  .spark { width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px var(--c); align-self: center; }
+  .item h2 { margin: 0; font-size: 18px; font-weight: 600; }
+  .item h2 a { text-decoration: none; }
+  .item h2 a::after { content: ""; position: absolute; inset: 0; }
+  .item { position: relative; }
+  .item:hover h2 a, .item h2 a:focus-visible { color: var(--sodium); }
+  .play, .skill { grid-column: 2; margin: 0; font-size: 14px; }
+  .play { color: var(--ink); opacity: .85; }
+  .skill { color: var(--muted); font-size: 13px; }
+  .source {
+    grid-column: 3; grid-row: 1; position: relative; z-index: 1;
+    font-size: 13px; color: var(--muted); text-decoration: none;
+  }
+  .source:hover, .source:focus-visible { color: var(--ink); text-decoration: underline; }
+  a:focus-visible { outline: 2px solid var(--sodium); outline-offset: 3px; border-radius: 4px; }
+  footer { margin-top: 36px; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="brand" href="https://paul-learning.dev/claude-demo-day/">Claude Community Taiwan 年終 Demo Day</a>
+
+  <section class="hero">
+    <div>
+      <h1>十個範例煙火</h1>
+      <p class="lede">給「新年煙火」主題的參考作品。每個範例都是一個 HTML 檔，沒有用任何套件。</p>
+      <p class="lede">喜歡哪個，就打開原始碼整份交給 Claude，請它改成你的版本。</p>
+      <a class="cta" href="https://paul-learning.dev/claude-demo-day/submit.html">做好了就來投稿</a>
+    </div>
+    <div class="stage">
+      <iframe src="chrysanthemum/" title="菊花與牡丹範例" loading="lazy"></iframe>
+    </div>
+  </section>
+
+  <ul class="list" id="list"></ul>
+
+  <footer>
+    原始碼在 <a href="https://github.com/easylive1989/demo-day-fireworks">GitHub</a>，歡迎直接複製使用。
+  </footer>
+</div>
+
+<script>
+// 範例清單：路徑、名稱、怎麼玩、示範的技巧、代表色
+const SAMPLES = [
+  ['chrysanthemum', '菊花與牡丹', '點畫面，煙火飛到那裡炸開', '粒子系統、重力與空氣阻力、殘影', '#ff5a6e'],
+  ['text', '寫字煙火', '輸入文字，煙火拼出那幾個字', '把文字畫在隱藏畫布上取點', '#ffc94a'],
+  ['countdown', '跨年倒數', '按開始，倒數十秒迎接新年', '時間軸編排、終場齊放', '#ff9a3c'],
+  ['pentatonic', '五聲音階', '點不同位置，放出不同音高的煙火', 'Web Audio 合成音效', '#b88cff'],
+  ['sparkler', '仙女棒', '用手指在畫面上揮舞寫字', '長曝光光軌、拖曳事件', '#ffc94a'],
+  ['fuse', '引信', '畫一條線，火花沿著線燒過去再爆炸', '沿路徑移動、路徑長度計算', '#ff9a3c'],
+  ['shapes', '形狀煙火', '選愛心、星星或圓環，點畫面發射', '參數方程式畫形狀', '#ff5a6e'],
+  ['orbit', '立體煙火', '拖曳旋轉視角，看煙火的立體結構', '3D 投影、透視', '#63c5ff'],
+  ['terminal', '終端機煙火', '在終端機輸入指令放煙火', '用字元畫圖、鍵盤事件', '#7ee2a8'],
+  ['riverside', '河岸煙火秀', '坐著看一場自動編排的煙火秀', '編排腳本、水面倒影', '#63c5ff'],
+];
+
+const list = document.getElementById('list');
+for (const [path, name, play, skill, color] of SAMPLES) {
+  const li = document.createElement('li');
+  li.className = 'item';
+  li.style.setProperty('--c', color);
+  li.innerHTML = `
+    <span class="spark" aria-hidden="true"></span>
+    <h2><a href="${path}/">${name}</a></h2>
+    <a class="source" href="https://github.com/easylive1989/demo-day-fireworks/blob/main/${path}/index.html">原始碼</a>
+    <p class="play">${play}</p>
+    <p class="skill">示範：${skill}</p>`;
+  list.append(li);
+}
+</script>
+</body>
+</html>

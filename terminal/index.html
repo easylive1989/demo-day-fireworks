@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>終端機煙火｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+
+  /* 終端機視窗：圓角方框＋標題列，留出上面的標題和下面的按鈕列 */
+  .term {
+    position: fixed; left: 12px; right: 12px; top: 64px;
+    bottom: calc(62px + env(safe-area-inset-bottom));
+    max-width: 1100px; margin: 0 auto;
+    display: flex; flex-direction: column;
+    border-radius: 12px; overflow: hidden;
+    background: rgba(9, 8, 26, .88);
+    border: 1px solid rgba(169, 163, 201, .22);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+    transition: border-color .3s;
+  }
+  .term:focus-within { border-color: rgba(169, 163, 201, .5); }
+  .bar {
+    position: relative; flex: none; height: 30px;
+    display: flex; align-items: center; gap: 7px; padding: 0 12px;
+    background: rgba(169, 163, 201, .08);
+    border-bottom: 1px solid rgba(169, 163, 201, .14);
+  }
+  .dot { width: 11px; height: 11px; border-radius: 50%; opacity: .8; }
+  .bar-title {
+    position: absolute; left: 0; right: 0; text-align: center; pointer-events: none;
+    font: 12px var(--mono); color: var(--muted);
+  }
+  .screen { position: relative; flex: 1; min-height: 0; }
+  .screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  /* 透明的輸入框蓋在提示字元那一行：字由畫布畫，輸入框只負責叫出手機鍵盤、接收按鍵。
+     字級 16px 是為了 iOS 不要在聚焦時自動放大畫面 */
+  .screen form { margin: 0; }
+  #cmd {
+    position: absolute; left: 0; top: 0; width: 0; height: 0;
+    margin: 0; padding: 0; border: 0; outline: none;
+    background: transparent; color: transparent; caret-color: transparent;
+    font-size: 16px; font-family: var(--mono);
+  }
+  #cmd::selection { background: transparent; }
+
+  /* 觸控用的指令按鈕：按下去會「打字」進終端機再執行 */
+  .chips {
+    position: fixed; right: 12px; left: 96px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+  body.in-frame .chips { left: 12px; justify-content: center; }
+  .chips button {
+    min-height: 36px; padding: 0 14px; border-radius: 18px;
+    border: 1px solid rgba(169, 163, 201, .35);
+    background: rgba(9, 8, 26, .6); color: var(--ink);
+    font: 14px var(--mono); cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .chips button:hover, .chips button:focus-visible { border-color: var(--ink); outline: none; }
+  .chips button:active { background: rgba(169, 163, 201, .2); }
+</style>
+</head>
+<body>
+<div class="hud" id="hud">
+  <h1>終端機煙火</h1>
+  <p>輸入 fire 再按 Enter，或點下面的按鈕</p>
+</div>
+
+<div class="term" id="term">
+  <div class="bar">
+    <span class="dot" style="background:#ff5a6e"></span>
+    <span class="dot" style="background:#ffc94a"></span>
+    <span class="dot" style="background:#7ee2a8"></span>
+    <span class="bar-title">fireworks — zsh</span>
+  </div>
+  <div class="screen" id="screen">
+    <canvas id="tty"></canvas>
+    <form id="prompt-form" autocomplete="off">
+      <input id="cmd" type="text" maxlength="32" autocomplete="off" autocapitalize="off"
+             autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="輸入指令，例如 fire 5">
+    </form>
+  </div>
+</div>
+
+<div class="chips" id="chips">
+  <button type="button" data-cmd="fire">fire</button>
+  <button type="button" data-cmd="fire 5">fire 5</button>
+  <button type="button" data-cmd="finale">finale</button>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 基本設定 ----------
+const screenEl = document.getElementById('screen');
+const canvas = document.getElementById('tty');
+const ctx = canvas.getContext('2d');
+const input = document.getElementById('cmd');
+const form = document.getElementById('prompt-form');
+const hud = document.getElementById('hud');
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結，按鈕列改成置中
+if (window.top !== window) {
+  document.getElementById('back').hidden = true;
+  document.body.classList.add('in-frame');
+}
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 300 : 1000;   // 字元格子很粗，不需要太多粒子
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘；最後一個是火箭的暖白色
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c', '#fff1d6'];
+const ROCKET = 6, GOLD = 3;
+// 光暈要逐格寫進像素資料，先把顏色拆成 R、G、B 數字
+const RGB = COLORS.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
+const INK = '#f4efe6', MUTED = '#a9a3c9', GREEN = '#7ee2a8', BLUE = '#63c5ff', RED = '#ff5a6e';
+const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ---------- 狀態（先宣告，resize 會用到） ----------
+const rockets = [];
+const particles = [];
+const lines = [];          // 指令輸出的歷史（只留幾行，天空才看得到）
+const SB_MAX = 6;
+const queue = [];          // 排程：{ at: 第幾步, fn }，fire 5、finale 用它一發一發錯開
+let stepCount = 0;
+
+// 字元網格
+const PAD = 10;
+let SW = 0, SH = 0, SCALE = 1;
+let FS = 14, FONT = '', CW = 8, LH = 20;
+let COLS = 0, ROWS = 0, SKY_ROWS = 0, SKY_W = 0, SKY_H = 0, OY = PAD;
+// 每一格天空的亮度（0～1）與顏色編號；這就是「字元畫面」的緩衝區
+let bright = new Float32Array(0);
+let hue = new Uint8Array(0);
+let litIdx = new Int32Array(0);
+
+// 光暈：一格天空 = 小畫布上的一個像素，放大貼回去時瀏覽器會自動做平滑插值，
+// 一顆星點就變成一團柔柔的光，比對每個字開 shadowBlur 省太多了
+const glowCanvas = document.createElement('canvas');
+const glowCtx = glowCanvas.getContext('2d');
+let glowImage = glowCtx.createImageData(1, 1);
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  SW = screenEl.clientWidth; SH = screenEl.clientHeight;
+  // 煙火大小跟著畫面放大縮小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(innerWidth, innerHeight) / 600));
+  canvas.width = Math.max(1, Math.round(SW * dpr));
+  canvas.height = Math.max(1, Math.round(SH * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // 字級跟著視窗寬度：手機上約 45 欄、桌機上字大一點
+  FS = clamp(Math.round(SW / 30), 12, 16);
+  FONT = `${FS}px ${MONO}`;
+  ctx.font = FONT;
+  CW = ctx.measureText('M').width || FS * 0.6;   // 等寬字型，每個字一樣寬
+  LH = Math.round(FS * 1.45);
+  COLS = Math.max(0, Math.floor((SW - PAD * 2) / CW));
+  ROWS = Math.max(0, Math.floor((SH - PAD * 2) / LH));
+  SKY_ROWS = Math.max(0, ROWS - 1);                // 最後一行留給提示字元
+  SKY_W = COLS * CW; SKY_H = SKY_ROWS * LH;
+  OY = Math.max(PAD, SH - PAD - ROWS * LH);        // 網格貼齊底部，提示字元永遠在最下面
+
+  const cells = COLS * SKY_ROWS;
+  bright = new Float32Array(cells);
+  hue = new Uint8Array(cells);
+  litIdx = new Int32Array(cells);
+  glowCanvas.width = Math.max(1, COLS);
+  glowCanvas.height = Math.max(1, SKY_ROWS);
+  glowImage = glowCtx.createImageData(glowCanvas.width, glowCanvas.height);
+
+  // 隱形輸入框蓋在提示字元那一行
+  input.style.left = PAD + 'px';
+  input.style.top = (OY + SKY_ROWS * LH) + 'px';
+  input.style.width = Math.max(0, SW - PAD * 2) + 'px';
+  input.style.height = LH + 'px';
+
+  // 網格大小變了，舊粒子的位置就不準了，直接清掉
+  particles.length = 0;
+  rockets.length = 0;
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- 煙火（在天空的像素座標裡算物理，畫的時候才換成格子） ----------
+const GRAVITY = 0.04;
+const TYPES = ['peony', 'ring', 'willow', 'twin'];
+
+function launchAt(x, ty, type) {
+  if (COLS < 4 || SKY_ROWS < 3) return;   // 視窗太小（例如 iframe 還沒展開）就不放
+  x = clamp(x, SKY_W * 0.08, SKY_W * 0.92);
+  ty = clamp(ty === undefined ? rand(0.12, 0.42) * SKY_H : ty, SKY_H * 0.08, SKY_H * 0.6);
+  const g = GRAVITY * SCALE;
+  const x0 = x + rand(-20, 20) * SCALE;
+  // 用「上升到最高點剛好停住」反推初速度：v² = 2gh
+  const vy = -Math.sqrt(2 * g * (SKY_H - ty));
+  const frames = -vy / g;
+  rockets.push({ x: x0, y: SKY_H, vx: (x - x0) / frames, vy, ci: Math.floor(Math.random() * 6), type: type || pick(TYPES) });
+}
+function launchRandom() { launchAt(rand(0.1, 0.9) * SKY_W); }
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, vx, vy, life: 0, ...opts });
+}
+
+function burst(r) {
+  const k = reduceMotion ? 0.5 : 1;
+  const S = SCALE;
+  if (r.type === 'ring') {
+    // 圓環：角度平均分配、速度都一樣，就會散成一個整齊的圈
+    const n = Math.round(36 * k), sp = 2.6 * S;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      spark(r.x, r.y, Math.cos(a) * sp, Math.sin(a) * sp, { ci: r.ci, maxLife: rand(48, 60), drag: 0.955, g: 0.7 });
+    }
+  } else {
+    const n = Math.round((r.type === 'willow' ? 50 : 70) * k);
+    const speed = (r.type === 'willow' ? 2.2 : 3.0) * S;
+    const ci2 = (r.ci + 2) % 6;
+    for (let i = 0; i < n; i++) {
+      // 在球面上平均取方向，再投影到平面：中間密、邊緣疏，看起來才像立體的球
+      const a = Math.random() * Math.PI * 2;
+      const s = speed * Math.sqrt(1 - Math.random() ** 2);
+      const vx = Math.cos(a) * s, vy = Math.sin(a) * s;
+      if (r.type === 'willow') {
+        // 柳：金色、活得久、往下垂、會閃
+        spark(r.x, r.y, vx, vy, { ci: GOLD, maxLife: rand(110, 140), drag: 0.975, g: 0.5, flicker: true });
+      } else if (r.type === 'twin' && i % 2) {
+        // 雙色：一半粒子換顏色、飛得比較慢，形成內外兩層
+        spark(r.x, r.y, vx * 0.55, vy * 0.55, { ci: ci2, maxLife: rand(45, 60), drag: 0.955, g: 0.8 });
+      } else {
+        spark(r.x, r.y, vx, vy, { ci: r.ci, maxLife: rand(50, 70), drag: 0.955, g: 0.8 });
+      }
+    }
+  }
+}
+
+// 把粒子「蓋章」到所在的格子：同一格有好幾顆時留最亮的那顆
+function stamp(x, y, b, ci) {
+  const col = Math.floor(x / CW), row = Math.floor(y / LH);
+  if (col < 0 || col >= COLS || row < 0 || row >= SKY_ROWS) return;
+  const i = row * COLS + col;
+  if (b > bright[i]) { bright[i] = b; hue[i] = ci; }
+}
+
+// 亮度決定用哪個字：剛炸開最亮是 *，慢慢暗成 + o · . 最後剩 ' 和 `
+function charFor(b, col, row) {
+  if (b > 0.85) return '*';
+  if (b > 0.68) return '+';
+  if (b > 0.52) return 'o';
+  if (b > 0.38) return '·';
+  if (b > 0.24) return '.';
+  return (col + row) & 1 ? "'" : '`';
+}
+
+// ---------- 指令 ----------
+function pushLine(segs) {
+  lines.push(segs);
+  while (lines.length > SB_MAX) lines.shift();
+}
+function say(text, color = MUTED) { pushLine([[text, color]]); }
+
+// 在 delay 步之後執行 fn
+function schedule(delay, fn) { queue.push({ at: stepCount + Math.round(delay), fn }); }
+
+function fire(n) {
+  let d = 0;
+  for (let i = 0; i < n; i++) {
+    schedule(d, launchRandom);
+    d += rand(8, 14);   // 一發一發錯開，不要全部擠在同一瞬間
+  }
+}
+
+function finale() {
+  let d = 0;
+  for (let i = 0; i < 10; i++) { schedule(d, launchRandom); d += rand(5, 9); }
+  // 最後一排金柳同時升空，把天空鋪滿
+  schedule(d + 30, () => {
+    for (let j = 0; j < 5; j++) launchAt(((j + 0.5) / 5) * SKY_W, SKY_H * 0.2, 'willow');
+  });
+}
+
+function run(raw) {
+  const text = raw.trim();
+  // 跟真的終端機一樣，先把打的指令印在上面
+  pushLine([['~', BLUE], [' $ ', GREEN], [text, INK]]);
+  if (!text) return;
+  const [cmd, ...args] = text.split(/\s+/);
+  // 手機鍵盤常把第一個字母自動變大寫，所以比對時一律轉小寫
+  switch (cmd.toLowerCase()) {
+    case 'fire': {
+      if (args.length === 0) { fire(1); break; }
+      const n = Number(args[0]);
+      if (!Number.isInteger(n) || n < 1) { say('fire: 數量要是正整數，例如 fire 5', RED); break; }
+      if (n > 12) say('fire: 一次最多 12 發', MUTED);
+      fire(Math.min(n, 12));
+      break;
+    }
+    case 'finale':
+      finale();
+      break;
+    case 'clear':
+      lines.length = 0;
+      bright.fill(0);
+      particles.length = 0;
+      rockets.length = 0;
+      queue.length = 0;
+      break;
+    case 'help':
+      say('可用的指令：', INK);
+      say('  fire [n]   發射 n 發煙火（預設 1，最多 12）');
+      say('  finale     終場齊放');
+      say('  clear      清除畫面');
+      say('  help       顯示這份說明');
+      break;
+    default:
+      say(`zsh: command not found: ${cmd}`, RED);
+  }
+}
+
+// ---------- 自動打字（按鈕與沒人操作時用） ----------
+let typer = null;          // { text, i, next, fast }
+let lastKey = 0;           // 最後一次有字被打進來的時間，打字時游標不閃
+let lastUser = -Infinity;  // 最後一次有人操作的時間
+let nextIdle = performance.now() + 700;
+
+function autoType(text, fast) {
+  input.value = '';
+  typer = { text, i: 0, next: performance.now() + (fast ? 60 : 350), fast };
+}
+
+function updateTyper(now) {
+  if (!typer || now < typer.next) return;
+  if (typer.i < typer.text.length) {
+    const ch = typer.text[typer.i++];
+    input.value += ch;
+    lastKey = now;
+    // 真人打字有快有慢，空白前後常會頓一下
+    typer.next = now + (typer.fast ? rand(35, 70) : rand(70, 170)) + (ch === ' ' ? rand(60, 140) : 0);
+    // 打完最後一個字，停一下才按 Enter
+    if (typer.i === typer.text.length) typer.next = now + (typer.fast ? 160 : rand(280, 480));
+  } else {
+    const cmd = input.value;
+    input.value = '';
+    typer = null;
+    run(cmd);
+  }
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  updateTyper(now);
+  // 沒人操作一陣子，就自己打 fire 或 fire 3
+  if (!reduceMotion && !typer && input.value === '' && now - lastUser > 7000 && now > nextIdle && !document.hidden) {
+    autoType(Math.random() < 0.65 ? 'fire' : 'fire 3', false);
+    nextIdle = now + rand(5000, 8000);
+  }
+  render(now);
+  requestAnimationFrame(loop);
+}
+
+function step() {
+  stepCount++;
+  for (let i = queue.length - 1; i >= 0; i--) {
+    if (queue[i].at <= stepCount) {
+      const fn = queue[i].fn;
+      queue.splice(i, 1);
+      fn();
+    }
+  }
+
+  // 字元天空的「殘影」：每一格的亮度每步打個折，太暗就熄掉。
+  // 這就是平面版 destination-out 擦淡的字元版本
+  for (let i = 0; i < bright.length; i++) {
+    if (bright[i] > 0) {
+      bright[i] *= 0.86;
+      if (bright[i] < 0.06) bright[i] = 0;
+    }
+  }
+
+  const g = GRAVITY * SCALE;
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.x += r.vx; r.y += r.vy; r.vy += g;
+    stamp(r.x, r.y, 1, ROCKET);
+    if (r.vy >= 0) { burst(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.vx *= p.drag;
+    p.vy = p.vy * p.drag + g * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0 || p.y > SKY_H + 10) {
+      particles[i] = particles[particles.length - 1];
+      particles.pop();
+      continue;
+    }
+    let b = Math.min(1, t * 1.5);
+    if (p.flicker && Math.random() < 0.3) b *= 0.4;
+    stamp(p.x, p.y, b, p.ci);
+  }
+}
+
+function render(now) {
+  ctx.clearRect(0, 0, SW, SH);
+  if (COLS < 1 || ROWS < 1) return;
+  ctx.font = FONT;
+  ctx.textBaseline = 'middle';
+
+  // 1. 找出亮著的格子，順便把光暈寫進小畫布的像素
+  const data = glowImage.data;
+  let litN = 0;
+  for (let i = 0; i < bright.length; i++) {
+    const o = i * 4;
+    const b = bright[i];
+    if (b > 0) {
+      const c = RGB[hue[i]];
+      data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2];
+      data[o + 3] = b * 140;
+      litIdx[litN++] = i;
+    } else {
+      data[o + 3] = 0;
+    }
+  }
+  if (SKY_ROWS > 0) {
+    glowCtx.putImageData(glowImage, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(glowCanvas, PAD, OY, SKY_W, SKY_H);
+  }
+
+  // 2. 一格一格寫字。同顏色的格子一起畫，少切換幾次 fillStyle
+  for (let c = 0; c < COLORS.length; c++) {
+    let set = false;
+    for (let k = 0; k < litN; k++) {
+      const i = litIdx[k];
+      if (hue[i] !== c) continue;
+      if (!set) { ctx.fillStyle = COLORS[c]; set = true; }
+      const b = bright[i];
+      const col = i % COLS, row = (i / COLS) | 0;
+      ctx.globalAlpha = 0.25 + 0.75 * b;
+      ctx.fillText(charFor(b, col, row), PAD + col * CW, OY + row * LH + LH / 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  // 3. 指令輸出：貼在提示字元上方，每行墊一塊深色底，蓋在煙火前面也看得清楚
+  const shown = Math.min(lines.length, Math.max(0, Math.min(SB_MAX, ROWS - 4)));
+  for (let k = 0; k < shown; k++) {
+    const segs = lines[lines.length - shown + k];
+    const y = OY + (ROWS - 1 - shown + k) * LH;
+    let w = 0;
+    for (const [t] of segs) w += ctx.measureText(t).width;
+    ctx.fillStyle = 'rgba(9, 8, 26, 0.82)';
+    ctx.fillRect(PAD - 4, y, w + 8, LH);
+    let x = PAD;
+    for (const [t, color] of segs) {
+      ctx.fillStyle = color;
+      ctx.fillText(t, x, y + LH / 2);
+      x += ctx.measureText(t).width;
+    }
+  }
+
+  // 4. 提示字元、正在打的字、方塊游標
+  const y = OY + (ROWS - 1) * LH;
+  let x = PAD;
+  ctx.fillStyle = BLUE; ctx.fillText('~', x, y + LH / 2); x += ctx.measureText('~').width;
+  ctx.fillStyle = GREEN; ctx.fillText(' $ ', x, y + LH / 2); x += ctx.measureText(' $ ').width;
+  ctx.fillStyle = INK; ctx.fillText(input.value, x, y + LH / 2); x += ctx.measureText(input.value).width;
+  // 打字中游標常亮，停下來才閃；減少動態時不閃
+  const on = reduceMotion || now - lastKey < 500 || Math.floor(now / 530) % 2 === 0;
+  if (on) {
+    ctx.globalAlpha = 0.8;
+    ctx.fillRect(x, y + 2, CW, LH - 4);
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ---------- 互動 ----------
+function touched() {
+  hud.classList.add('is-quiet');
+  lastUser = performance.now();
+}
+
+// 用 form 的 submit 接 Enter：手機鍵盤的「前往」鍵也會觸發，比只聽 keydown 可靠
+const cmdHistory = [];
+let histPos = 0;
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  touched();
+  typer = null;
+  const v = input.value;
+  input.value = '';
+  lastKey = performance.now();
+  if (v.trim()) { cmdHistory.push(v); if (cmdHistory.length > 20) cmdHistory.shift(); }
+  histPos = cmdHistory.length;
+  run(v);
+});
+
+// 使用者自己打字時，停掉自動打字
+input.addEventListener('input', () => {
+  touched();
+  typer = null;
+  lastKey = performance.now();
+});
+
+// 點進輸入框就算開始操作了，標題說明淡掉
+input.addEventListener('focus', () => hud.classList.add('is-quiet'));
+
+// ↑ ↓ 叫出之前打過的指令
+input.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  if (!cmdHistory.length) return;
+  e.preventDefault();
+  histPos = clamp(histPos + (e.key === 'ArrowUp' ? -1 : 1), 0, cmdHistory.length);
+  input.value = cmdHistory[histPos] || '';
+  typer = null;
+  touched();
+});
+
+// 桌機上直接打字就好，不用先點終端機
+addEventListener('keydown', (e) => {
+  if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
+  // 焦點在連結或按鈕上時，Enter 與空白鍵留給它們自己
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('a, button')) return;
+  if (e.key.length === 1 || e.key === 'Enter') input.focus({ preventScroll: true });
+});
+
+// 點天空也能放一發；點最後一行就是要打字
+canvas.addEventListener('pointerdown', (e) => {
+  touched();
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (y < OY + SKY_H) {
+    launchAt(x - PAD, y - OY);
+    // 滑鼠點的才順便聚焦；手機上點天空不要一直跳出鍵盤
+    if (e.pointerType === 'mouse') input.focus({ preventScroll: true });
+  } else {
+    input.focus({ preventScroll: true });
+  }
+});
+
+// 觸控按鈕：把指令「打」進終端機再執行，看得到發生了什麼事
+document.getElementById('chips').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  touched();
+  autoType(b.dataset.cmd, true);
+});
+
+say('輸入 help 看看有哪些指令');
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

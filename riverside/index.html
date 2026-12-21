@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>河岸煙火秀｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; }
+  .hud > * { transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  /* 操作說明在第一次點擊後淡掉，但「第幾幕」要一直看得到 */
+  .hud.is-quiet > :not(.act) { opacity: .35; }
+  .hud .act { margin-top: 6px; font-size: 12px; letter-spacing: .08em; color: var(--ink); opacity: .75; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div class="hud" id="hud">
+  <h1>河岸煙火秀</h1>
+  <p>坐著看就好，點畫面可以加放一發</p>
+  <p class="act" id="act" aria-live="polite"></p>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 畫面由三層組成：
+//   fw    只有煙火（留殘影），高度只到水面為止，所以煙火永遠不會畫進河裡
+//   city  天際線剪影，只在 resize 時畫一次
+//   scene 每幀把 fw + city 疊起來，上半部直接貼到畫面，同一張也拿去做倒影
+const view = document.getElementById('view');
+const ctx = view.getContext('2d');
+const fw = document.createElement('canvas');
+const fctx = fw.getContext('2d');
+const city = document.createElement('canvas');
+const cctx = city.getContext('2d');
+const scene = document.createElement('canvas');
+const sctx = scene.getContext('2d');
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const [RED, GREEN, BLUE, GOLD, PURPLE, ORANGE] = COLORS;
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ---------- 狀態（先宣告，resize 會用到） ----------
+const rockets = [];
+const particles = [];
+const flashes = [];
+let flicker = [];      // 會偶爾開關的窗戶
+let beacons = [];      // 高樓頂端一閃一閃的紅燈
+let highlights = [];   // 水面上一閃一閃的反光
+let waterGrad = null;
+let tick = 0;          // 第幾步（每秒 60 步），水波和編排都用它當時鐘
+let glowLevel = 0;     // 最近爆炸有多亮，水面反光跟著變亮
+let glowColor = '#dbe8ff';
+
+let W = 0, H = 0, SCALE = 1, DPR = 1, WATER_Y = 0, RIVER_H = 0;
+let DENSITY = 1, MAX_PARTICLES = 2400;
+function resize() {
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  // 河佔畫面下方約 28%
+  WATER_Y = Math.round(H * 0.72);
+  RIVER_H = H - WATER_Y;
+  // 窄螢幕通常是手機：粒子少一點才順
+  DENSITY = (W < 520 ? 0.65 : 1) * (reduceMotion ? 0.5 : 1);
+  MAX_PARTICLES = reduceMotion ? 600 : W < 520 ? 1600 : 2600;
+
+  view.width = Math.max(1, Math.round(W * DPR));
+  view.height = Math.max(1, Math.round(H * DPR));
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  for (const [c, g] of [[fw, fctx], [city, cctx], [scene, sctx]]) {
+    c.width = Math.max(1, Math.round(W * DPR));
+    c.height = Math.max(1, Math.round(WATER_Y * DPR));
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  // 漸層只在 resize 時建一次，不要每幀 new
+  waterGrad = ctx.createLinearGradient(0, WATER_Y, 0, Math.max(WATER_Y + 1, H));
+  waterGrad.addColorStop(0, '#16133d');
+  waterGrad.addColorStop(1, '#05040f');
+  buildCity();
+  buildHighlights();
+}
+
+// ---------- 天際線 ----------
+// 固定種子的亂數：每次打開（或改變視窗大小）都長出同一座城市，不會一直換
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildCity() {
+  cctx.clearRect(0, 0, W, WATER_Y);
+  flicker = [];
+  beacons = [];
+  if (W < 2 || WATER_Y < 2) return;
+  const rnd = mulberry32(20261231);
+  // 後排比較高、顏色比較淡，前排矮、比較黑，疊起來才有遠近
+  cityLayer(rnd, { color: '#1c1945', minH: 0.08, maxH: 0.2, tall: 0.18, lit: 0.06, front: false });
+  cityLayer(rnd, { color: '#0c0a20', minH: 0.03, maxH: 0.11, tall: 0.12, lit: 0.1, front: true });
+  // 河堤：一條深色的岸，上面一排小路燈
+  const bank = 4 * SCALE;
+  cctx.fillStyle = '#07061a';
+  cctx.fillRect(0, WATER_Y - bank, W, bank + 1);
+  cctx.fillStyle = '#ffd58a';
+  for (let x = 10 * SCALE; x < W; x += 30 * SCALE) {
+    cctx.globalAlpha = 0.25;
+    cctx.fillRect(x, WATER_Y - bank - 6 * SCALE, 1, 6 * SCALE);
+    cctx.globalAlpha = 0.9;
+    cctx.fillRect(x - 1, WATER_Y - bank - 7 * SCALE, 3, 2);
+  }
+  cctx.globalAlpha = 1;
+}
+
+function cityLayer(rnd, o) {
+  const ww = 2.2 * SCALE, wh = 3 * SCALE, gx = 6 * SCALE, gy = 8 * SCALE;
+  let x = -rnd() * 20;
+  while (x < W) {
+    const w = (14 + rnd() * 34) * SCALE;
+    let h = H * (o.minH + rnd() * (o.maxH - o.minH));
+    if (rnd() < o.tall) h *= 1.5;            // 偶爾來一棟特別高的
+    const top = WATER_Y - h;
+    cctx.fillStyle = o.color;
+    cctx.fillRect(x, top, w + 1, h);         // 多 1px 避免兩棟之間出現細縫
+    // 屋頂變化：退縮的頂層，或一根天線。都是一般大樓的樣子，不模仿任何地標
+    const roof = rnd();
+    if (roof < 0.25) {
+      cctx.fillRect(x + w * 0.2, top - h * 0.08, w * 0.6, h * 0.08 + 1);
+    } else if (roof < 0.38) {
+      const ah = 14 * SCALE;
+      cctx.fillRect(x + w * 0.5 - 0.75, top - ah, 1.5, ah);
+      if (o.front) beacons.push({ x: x + w * 0.5, y: top - ah, phase: Math.floor(rnd() * 90) });
+    }
+    // 窗戶：稀稀落落地亮著。前排少數幾扇會偶爾關燈開燈，每幀重畫；其他直接畫死在 city 上
+    cctx.fillStyle = '#ffd58a';
+    for (let wy = top + 6 * SCALE; wy < WATER_Y - 8 * SCALE; wy += gy) {
+      for (let wx = x + 4 * SCALE; wx < x + w - 4 * SCALE - ww; wx += gx) {
+        if (rnd() >= o.lit) continue;
+        const a = 0.35 + rnd() * 0.55;
+        if (o.front && rnd() < 0.15) {
+          flicker.push({ x: wx, y: wy, w: ww, h: wh, a, on: rnd() < 0.8 });
+        } else {
+          cctx.globalAlpha = a;
+          cctx.fillRect(wx, wy, ww, wh);
+        }
+      }
+    }
+    cctx.globalAlpha = 1;
+    x += w + rnd() * 4 * SCALE;
+  }
+}
+
+// 水面反光：幾條短短的橫線，位置與長度隨機
+function buildHighlights() {
+  highlights = [];
+  const n = Math.round(clamp(W / 40, 8, 28));
+  for (let i = 0; i < n; i++) {
+    const depth = Math.pow(Math.random(), 0.8);   // 0 = 水面線，1 = 畫面底
+    highlights.push({
+      x: rand(0, W),
+      y: WATER_Y + 4 + depth * Math.max(0, RIVER_H - 8),
+      len: rand(6, 22) * SCALE * (0.6 + depth),   // 越靠近觀眾（越下面）越長
+      phase: rand(0, Math.PI * 2),
+      speed: rand(0.03, 0.08),
+      drift: rand(0.05, 0.2),
+    });
+  }
+}
+
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結
+if (window.top !== window) document.getElementById('back').hidden = true;
+
+// 爆炸瞬間的光暈：先畫好一張放射漸層小圖重複使用，不要每幀都 new 一個漸層
+const GLOW = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 240, 210, 1)');
+  grad.addColorStop(0.35, 'rgba(255, 240, 210, 0.35)');
+  grad.addColorStop(1, 'rgba(255, 240, 210, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return c;
+})();
+
+// ---------- 煙火 ----------
+const GRAVITY = 0.045;
+
+// xf：水平位置佔畫面寬的比例；yf：爆炸高度佔「水面以上」高度的比例（0 是頂端）
+// straight：垂直升空、不加隨機偏移（左右對稱的雙響要用）
+function shell(xf, yf, type, color, straight) {
+  if (W < 2 || WATER_Y < 40) return;
+  const tx = xf * W, ty = yf * WATER_Y;
+  const x = straight ? tx : tx + rand(-30, 30) * SCALE;
+  // 用「上升到最高點剛好停住」反推初速度：v² = 2gh
+  const vy = -Math.sqrt(2 * GRAVITY * (WATER_Y - ty));
+  const frames = -vy / GRAVITY;
+  rockets.push({ x, y: WATER_Y, vx: (tx - x) / frames, vy, color: color || pick(COLORS), type });
+}
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, px: x, py: y, vx, vy, life: 0, ...opts });
+}
+
+function burst(r) {
+  if (r.type === 'ring') {
+    // 斜斜的圓環：先做一個壓扁的橢圓（像從側面看一個圈），再整個轉一個角度
+    const n = Math.round(64 * DENSITY), sp = rand(3.0, 3.6) * SCALE;
+    const tilt = rand(0, Math.PI), squash = rand(0.35, 1);
+    const ct = Math.cos(tilt), st = Math.sin(tilt);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const rx = Math.cos(a), ry = Math.sin(a) * squash;
+      spark(r.x, r.y, (rx * ct - ry * st) * sp, (rx * st + ry * ct) * sp,
+        { color: r.color, maxLife: rand(60, 75), drag: 0.965, g: 0.8, size: 2 });
+    }
+  } else {
+    const willow = r.type === 'willow';
+    const count = Math.round((willow ? 85 : 110) * DENSITY);
+    const speed = (willow ? 2.6 : rand(3.2, 4.2)) * SCALE;
+    for (let i = 0; i < count; i++) {
+      // 在球面上平均取方向，再投影到平面：中間密、邊緣疏，看起來才像立體的球
+      const a = Math.random() * Math.PI * 2;
+      const s = speed * Math.sqrt(1 - Math.random() ** 2);
+      const vx = Math.cos(a) * s, vy = Math.sin(a) * s;
+      if (r.type === 'peony') {
+        spark(r.x, r.y, vx, vy, { color: r.color, maxLife: rand(55, 75), drag: 0.965, g: 1, size: 2.2 });
+      } else if (r.type === 'chrysanthemum') {
+        spark(r.x, r.y, vx, vy, { color: r.color, maxLife: rand(70, 90), drag: 0.97, g: 1, trail: true, size: 1.6 });
+      } else {
+        // 金柳：活得很久、阻力大、重力小，所以慢慢垂下來像一片簾子
+        spark(r.x, r.y, vx, vy, { color: GOLD, maxLife: rand(150, 190), drag: 0.985, g: 0.5, trail: true, size: 1.2, flicker: true });
+      }
+    }
+  }
+  flashes.push({ x: r.x, y: r.y, life: 1 });
+  glowLevel = Math.min(1, glowLevel + 0.35);
+  glowColor = r.type === 'willow' ? GOLD : r.color;
+}
+
+// ---------- 節目單 ----------
+// 每一幕：名稱、長度（秒）、cues 裡用 cue(第幾秒, 要做的事) 排好這一幕的每一發
+const ACTS = [
+  { name: '第一幕：開場', dur: 10, cues(cue) {
+    // 一發一發慢慢來，讓觀眾先看清楚每一種
+    cue(0.3, () => shell(0.5, 0.3, 'peony', GOLD));
+    cue(2.2, () => shell(0.32, 0.36, 'chrysanthemum', BLUE));
+    cue(4.0, () => shell(0.68, 0.34, 'chrysanthemum', GREEN));
+    cue(5.8, () => shell(0.45, 0.24, 'peony', RED));
+    cue(7.5, () => shell(0.58, 0.28, 'ring', PURPLE));
+  } },
+  { name: '第二幕：雙響', dur: 10, cues(cue) {
+    // 左右對稱：同一刻、同一高度、同一顏色，以畫面中線為鏡子
+    const pairs = [[0.3, 0.2, RED, 'peony'], [2.3, 0.32, BLUE, 'chrysanthemum'], [4.3, 0.12, GOLD, 'peony'],
+      [6.2, 0.36, GREEN, 'ring'], [8.0, 0.26, PURPLE, 'chrysanthemum']];
+    for (const [t, d, color, type] of pairs) {
+      cue(t, () => {
+        const y = rand(0.24, 0.36);
+        shell(0.5 - d, y, type, color, true);
+        shell(0.5 + d, y, type, color, true);
+      });
+    }
+  } },
+  { name: '第三幕：金柳', dur: 13, cues(cue) {
+    // 一排金柳從左到右接力，垂下來像一片簾幕；再從右到左補一排
+    for (let i = 0; i < 7; i++) cue(0.3 + i * 0.3, () => shell(0.1 + (i * 0.8) / 6, rand(0.14, 0.2), 'willow', GOLD, true));
+    for (let i = 0; i < 6; i++) cue(5.2 + i * 0.3, () => shell(0.83 - (i * 0.66) / 5, rand(0.18, 0.24), 'willow', GOLD, true));
+  } },
+  { name: '第四幕：連環', dur: 8, cues(cue) {
+    // 圓環快速連發，位置左右擺盪、顏色輪流換
+    for (let i = 0; i < 14; i++) cue(0.2 + i * 0.38, () => shell(0.5 + Math.sin(i * 1.3) * 0.32, 0.22 + (i % 3) * 0.06, 'ring', COLORS[i % 6]));
+  } },
+  { name: '第五幕：終場', dur: 12, cues(cue) {
+    // 密集齊放，最後兩排一起升空收尾
+    for (let i = 0; i < 30; i++) cue(i * 0.2, () => shell(rand(0.12, 0.88), rand(0.15, 0.4), pick(['peony', 'chrysanthemum', 'ring', 'peony']), pick(COLORS)));
+    cue(6.4, () => { for (let j = 0; j < 6; j++) shell(0.12 + (j * 0.76) / 5, rand(0.14, 0.22), 'peony', pick(COLORS), true); });
+    cue(7.3, () => { for (let j = 0; j < 5; j++) shell(0.2 + j * 0.15, 0.12, 'willow', GOLD, true); });
+  } },
+  { name: '謝幕', dur: 5, cues() {
+    // 留一小段黑，讓最後的金柳慢慢落完，再從頭開始
+  } },
+];
+
+const actEl = document.getElementById('act');
+let actIndex = -1, actEnd = 0, cueList = [];
+function startAct(i) {
+  actIndex = i % ACTS.length;
+  const act = ACTS[actIndex];
+  actEnd = tick + Math.round(act.dur * 60);
+  cueList = [];
+  act.cues((sec, fn) => cueList.push({ at: tick + Math.round(sec * 60), fn }));
+  cueList.sort((a, b) => a.at - b.at);
+  actEl.textContent = act.name;
+}
+function runShow() {
+  if (reduceMotion) return;
+  if (tick >= actEnd) startAct(actIndex + 1);
+  while (cueList.length && cueList[0].at <= tick) cueList.shift().fn();
+}
+if (reduceMotion) actEl.textContent = '已減少動態：點畫面放煙火';
+
+// ---------- 每一步：物理、編排、把煙火畫到 fw ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  render();   // 合成與倒影比較花力氣，一幀只做一次
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  tick++;
+  runShow();
+  glowLevel *= 0.975;
+  // 窗戶偶爾關燈或開燈，城市才像有人住
+  for (const w of flicker) if (Math.random() < 0.0015) w.on = !w.on;
+
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  fctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  fctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  fctx.fillRect(0, 0, W, WATER_Y);
+  fctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    const size = 280 * SCALE;
+    fctx.globalAlpha = 0.18 * f.life;
+    fctx.drawImage(GLOW, f.x - size / 2, f.y - size / 2, size, size);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+  fctx.globalAlpha = 1;
+
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.x += r.vx; r.y += r.vy; r.vy += GRAVITY;
+    spark(r.x, r.y, rand(-0.3, 0.3), rand(0.5, 1.2), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    fctx.fillStyle = '#fff1d6';
+    fctx.fillRect(r.x - 1.5, r.y - 1.5, 3, 3);
+    if (r.vy >= 0) { burst(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y;
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    // 掉到水面以下就消失（倒影會負責畫河裡的部分）
+    if (t <= 0 || p.y > WATER_Y + 4) {
+      particles[i] = particles[particles.length - 1];
+      particles.pop();
+      continue;
+    }
+    let alpha = Math.min(1, t * 1.6);
+    if (p.flicker && Math.random() < 0.25) alpha *= 0.3;
+    fctx.globalAlpha = alpha;
+    if (p.trail) {
+      fctx.strokeStyle = p.color;
+      fctx.lineWidth = p.size;
+      fctx.beginPath(); fctx.moveTo(p.px, p.py); fctx.lineTo(p.x, p.y); fctx.stroke();
+    } else {
+      fctx.fillStyle = p.color;
+      fctx.beginPath(); fctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); fctx.fill();
+    }
+  }
+  fctx.globalAlpha = 1;
+}
+
+// ---------- 每一幀：合成畫面與倒影 ----------
+const SLICE = 2;   // 倒影一條一條畫，每條 2px 高
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  if (W < 2 || WATER_Y < 2 || RIVER_H < 2) return;
+
+  // 1. scene = 煙火在後、城市剪影在前（低空炸開的煙火會被大樓擋住）
+  sctx.clearRect(0, 0, W, WATER_Y);
+  sctx.drawImage(fw, 0, 0, W, WATER_Y);
+  sctx.drawImage(city, 0, 0, W, WATER_Y);
+  sctx.fillStyle = '#ffd58a';
+  for (const w of flicker) {
+    if (!w.on) continue;
+    sctx.globalAlpha = w.a;
+    sctx.fillRect(w.x, w.y, w.w, w.h);
+  }
+  // 屋頂紅燈：每 1.5 秒亮一下
+  sctx.fillStyle = '#ff5a6e';
+  for (const b of beacons) {
+    if ((tick + b.phase) % 90 >= 14) continue;
+    sctx.globalAlpha = 0.9;
+    sctx.fillRect(b.x - 1.5, b.y - 1.5, 3, 3);
+  }
+  sctx.globalAlpha = 1;
+
+  // 2. 上半部：直接貼上
+  ctx.drawImage(scene, 0, 0, W, WATER_Y);
+
+  // 3. 河：先鋪深色的水，再把 scene 上下顛倒、切成一條條橫的貼進去。
+  //    每一條往左右偏一點（兩個不同頻率的 sin 疊起來），而且偏移量隨時間改變，水波就動起來了。
+  //    整片天空要塞進比較矮的河裡，所以垂直方向壓扁 K 倍
+  ctx.fillStyle = waterGrad;
+  ctx.fillRect(0, WATER_Y, W, RIVER_H);
+  const K = WATER_Y / RIVER_H;
+  const ratio = scene.height / WATER_Y;      // CSS 像素 → scene 實際像素
+  const amp = 3.5 * SCALE;
+  for (let d = 0; d < RIVER_H; d += SLICE) {
+    const sh = Math.min(SLICE, RIVER_H - d);
+    // 水面往下 d 的地方，映出的是水面往上 d×K 的東西（鏡像）
+    const srcBottom = WATER_Y - d * K;
+    const srcTop = Math.max(0, WATER_Y - (d + sh) * K);
+    if (srcBottom - srcTop < 0.5) break;
+    const depth = d / RIVER_H;
+    // 越靠近觀眾（越下面）波紋越大、倒影越淡
+    const off = (Math.sin(d * 0.21 + tick * 0.06) * 0.6 + Math.sin(d * 0.057 - tick * 0.025)) * amp * (0.35 + depth);
+    ctx.globalAlpha = 0.6 * (1 - depth * 0.55);
+    ctx.drawImage(scene, 0, srcTop * ratio, scene.width, (srcBottom - srcTop) * ratio, off, WATER_Y + d, W, sh + 0.5);
+  }
+  ctx.globalAlpha = 1;
+
+  // 4. 倒影染一層藍：multiply 會把紅、綠壓暗，留下偏藍的顏色，像透過河水看到的
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = '#9fb8ff';
+  ctx.fillRect(0, WATER_Y, W, RIVER_H);
+
+  // 5. 水面反光：平常淡淡的，煙火一炸就跟著亮起來、帶點煙火的顏色
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = glowLevel > 0.15 ? glowColor : '#dbe8ff';
+  for (const h of highlights) {
+    const s = Math.max(0, Math.sin(h.phase + tick * h.speed));
+    const a = s * s * s * (0.18 + glowLevel * 0.6);
+    if (a < 0.01) continue;
+    const x = ((h.x + tick * h.drift) % (W + 40)) - 20;
+    ctx.globalAlpha = a;
+    ctx.fillRect(x, h.y, h.len, 1);
+  }
+  // 水面那條線
+  ctx.globalAlpha = 0.2;
+  ctx.fillStyle = '#a9a3c9';
+  ctx.fillRect(0, WATER_Y, W, 1);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+// 點畫面：在那個水平位置加放一發（點在天空就飛到點的高度，點在河裡就隨機高度）
+const hud = document.getElementById('hud');
+view.addEventListener('pointerdown', (e) => {
+  hud.classList.add('is-quiet');
+  const yf = e.clientY < WATER_Y ? clamp(e.clientY / WATER_Y, 0.12, 0.55) : rand(0.18, 0.4);
+  shell(clamp(e.clientX / W, 0.04, 0.96), yf, pick(['peony', 'chrysanthemum', 'ring']), pick(COLORS));
+});
+
+// 開場先放一發，畫面不會是一片黑
+if (reduceMotion) shell(0.5, 0.3, 'peony', GOLD);
+</script>
+</body>
+</html>

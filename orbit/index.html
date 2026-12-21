@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>立體煙火｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  /* 地面格線畫在下層、每幀重畫；煙火畫在上層、留殘影。分兩張畫布，格線才不會被殘影抹花 */
+  #ground { pointer-events: none; }
+  #sky { cursor: grab; }
+  #sky.is-dragging { cursor: grabbing; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+</style>
+</head>
+<body>
+<canvas id="ground"></canvas>
+<canvas id="sky" tabindex="0" aria-label="立體煙火畫面：拖曳旋轉視角，點一下發射；鍵盤可用方向鍵旋轉、空白鍵發射"></canvas>
+<div class="hud" id="hud">
+  <h1>立體煙火</h1>
+  <p>拖曳旋轉視角，點一下發射煙火</p>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 畫布每一格的像素數跟著螢幕密度（最多 2 倍），手機上才不會糊。
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+const ground = document.getElementById('ground');
+const gctx = ground.getContext('2d');
+
+// 世界座標：y 朝上，地面是 y = 0，單位大約等於「一般螢幕上的一個像素」
+const DIST = 760;        // 相機到旋轉中心的距離
+const TARGET_Y = 200;    // 相機盯著看的高度（煙火大多在這附近炸開）
+const GROUND_R = 260;    // 地面圓盤半徑
+const GRID_STEP = 65;    // 格線間距
+
+let W = 0, H = 0, SCALE = 1;
+let FOCAL = 1, S0 = 1, CX = 0, CY = 0;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  for (const [c, g] of [[canvas, ctx], [ground, gctx]]) {
+    c.width = Math.max(1, Math.round(W * dpr));
+    c.height = Math.max(1, Math.round(H * dpr));
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  // 焦距跟著畫面短邊走：半徑約 130 的煙火加上散開的範圍，在 360 寬的手機上也剛好塞得下
+  FOCAL = Math.max(1, Math.min(W, H)) * 1.1;
+  S0 = FOCAL / DIST;     // 在旋轉中心那個深度的縮放倍率，用來把粒子大小換算成「遠近」
+  CX = W / 2; CY = H * 0.5;
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結
+if (window.top !== window) document.getElementById('back').hidden = true;
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 600 : 2400;
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// 挑一個跟 c 不一樣的顏色（雙層球的內外圈要分得出來）
+const pickOther = (c) => pick(COLORS.filter((x) => x !== c));
+
+// 爆炸瞬間的光暈：先畫好一張放射漸層小圖重複使用，不要每幀都 new 一個漸層
+const GLOW = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 240, 210, 1)');
+  grad.addColorStop(0.35, 'rgba(255, 240, 210, 0.35)');
+  grad.addColorStop(1, 'rgba(255, 240, 210, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return c;
+})();
+
+// ---------- 相機與投影 ----------
+// 相機繞著中心轉：yaw 是左右繞圈的角度，pitch 是往下俯看的角度
+let yaw = 0.6, pitch = 0.35;
+let yawVel = 0, pitchVel = 0;          // 放開手指後的慣性（每步轉多少弧度）
+let drag = null;                        // 正在拖曳的手指（要在 updateCamera 第一次執行前宣告）
+const AUTO_YAW = reduceMotion ? 0 : 0.0022;   // 沒人碰時慢慢自己繞，大約 45 秒一圈
+const PITCH_MIN = 0.05, PITCH_MAX = 1.1;     // 太低會鑽到地底、太高會變成正上方俯視，夾在中間
+let cosY = 1, sinY = 0, cosP = 1, sinP = 0;  // 每步算一次就好，所有粒子共用
+
+function updateCamera() {
+  if (!drag) {
+    yaw += yawVel + AUTO_YAW;
+    pitch += pitchVel;
+    // 每步打個折扣，慣性才會慢慢停下來
+    yawVel *= 0.95;
+    pitchVel *= 0.9;
+  }
+  pitch = clamp(pitch, PITCH_MIN, PITCH_MAX);
+  cosY = Math.cos(yaw); sinY = Math.sin(yaw);
+  cosP = Math.cos(pitch); sinP = Math.sin(pitch);
+}
+
+// 把世界座標 (x, y, z) 投影到螢幕上，結果寫進 out（共用物件，避免每顆粒子都配置新物件）
+// 步驟：先繞 y 軸轉 yaw，再繞 x 軸轉 pitch，最後「越遠越小」：螢幕位置 = 座標 × 焦距 ÷ 深度
+function project(x, y, z, out) {
+  const dy = y - TARGET_Y;
+  const x1 = x * cosY - z * sinY;
+  const z1 = x * sinY + z * cosY;
+  // 俯看時：比較遠的點（z1 大）在畫面上比較高；比較高的點（dy 大）離相機比較近
+  const y2 = dy * cosP + z1 * sinP;
+  const z2 = z1 * cosP - dy * sinP;
+  const depth = z2 + DIST;
+  if (depth < 80) return false;     // 跑到相機後面或貼太近就不畫，免得除以接近 0 的數爆掉
+  const s = FOCAL / depth;
+  out.x = CX + x1 * s;
+  out.y = CY - y2 * s;               // 螢幕的 y 朝下，所以要減
+  out.z = z2;
+  out.s = s;
+  return true;
+}
+const P = { x: 0, y: 0, z: 0, s: 0 };
+const Q = { x: 0, y: 0, z: 0, s: 0 };
+
+// 遠近感：越近越亮（1），越遠越暗（約 0.35）
+function nearness(z) { return clamp((280 - z) / 560, 0, 1); }
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.05;    // 每步往 −y 加的速度（3D 世界的重力）
+const rockets = [];
+const particles = [];
+const flashes = [];
+
+function launch() {
+  // 在地面上方隨機挑一個 3D 位置當爆炸點，再用「上升到最高點剛好停住」反推初速度
+  const tx = rand(-130, 130), tz = rand(-130, 130), ty = rand(170, 300);
+  const x = tx + rand(-40, 40), z = tz + rand(-40, 40);
+  const vy = Math.sqrt(2 * GRAVITY * ty);
+  const frames = vy / GRAVITY;
+  const color = pick(COLORS);
+  rockets.push({
+    x, y: 0, z, px: x, py: 0, pz: z,
+    vx: (tx - x) / frames, vy, vz: (tz - z) / frames,
+    color, color2: pickOther(color),
+    type: pick(['sphere', 'ring', 'double', 'palm']),
+  });
+}
+
+function spark(x, y, z, vx, vy, vz, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, z, px: x, py: y, pz: z, vx, vy, vz, life: 0, ...opts });
+}
+
+// 費氏球面（Fibonacci sphere）：高度從 1 到 −1 平均切 n 份，每一點繞的角度多轉一個黃金角。
+// 這樣整顆球的點分布很均勻，不會像「隨機經緯度」那樣在南北極擠成一團。
+const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+function sphereDirs(n, cb) {
+  const rot = Math.random() * Math.PI * 2;   // 每顆球轉個隨機角度，看起來才不會都一樣
+  for (let i = 0; i < n; i++) {
+    const y = 1 - (2 * (i + 0.5)) / n;
+    const r = Math.sqrt(1 - y * y);
+    const a = i * GOLDEN + rot;
+    cb(Math.cos(a) * r, y, Math.sin(a) * r);
+  }
+}
+
+function burst(r) {
+  const k = reduceMotion ? 0.45 : 1;   // 減少動態時粒子少一半
+  const { x, y, z } = r;
+  if (r.type === 'sphere') {
+    // 整顆球：拖尾的星點均勻往四面八方飛
+    const sp = rand(2.8, 3.3);
+    sphereDirs(Math.round(150 * k), (dx, dy, dz) => {
+      const s = sp * rand(0.96, 1.04);
+      spark(x, y, z, dx * s, dy * s, dz * s, { color: r.color, maxLife: rand(70, 90), drag: 0.975, g: 0.45, trail: true, size: 1.5 });
+    });
+  } else if (r.type === 'ring') {
+    // 斜斜的一圈：先隨機挑環面的「法線」n，再找兩個跟 n 垂直的單位向量 u、w，
+    // 環上每一點的方向就是 cos(a)·u + sin(a)·w
+    const tilt = rand(0.35, 1.2), spin = rand(0, Math.PI * 2);
+    const nx = Math.sin(tilt) * Math.cos(spin), ny = Math.cos(tilt), nz = Math.sin(tilt) * Math.sin(spin);
+    // u = n × (0, 1, 0)，再正規化
+    let ux = -nz, uz = nx;
+    const ul = Math.hypot(ux, uz) || 1;
+    ux /= ul; uz /= ul;
+    const uy = 0;
+    // w = n × u（兩個互相垂直的單位向量外積，還是單位向量）
+    const wx = ny * uz - nz * uy, wy = nz * ux - nx * uz, wz = nx * uy - ny * ux;
+    const n = Math.round(84 * k), sp = rand(3.0, 3.5);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const c = Math.cos(a), s = Math.sin(a);
+      spark(x, y, z, (c * ux + s * wx) * sp, (c * uy + s * wy) * sp, (c * uz + s * wz) * sp,
+        { color: r.color, maxLife: rand(75, 90), drag: 0.975, g: 0.35, size: 2 });
+    }
+    // 中間一小團慢慢散開的星點當核心，環才不會空空的
+    sphereDirs(Math.round(26 * k), (dx, dy, dz) => {
+      spark(x, y, z, dx * 0.9, dy * 0.9, dz * 0.9, { color: r.color2, maxLife: rand(50, 65), drag: 0.96, g: 0.3, size: 1.8 });
+    });
+  } else if (r.type === 'double') {
+    // 雙層球：外圈快、拖尾；內圈慢、換一個顏色。從側面轉過去看最明顯
+    sphereDirs(Math.round(110 * k), (dx, dy, dz) => {
+      const s = 3.3 * rand(0.97, 1.03);
+      spark(x, y, z, dx * s, dy * s, dz * s, { color: r.color, maxLife: rand(70, 88), drag: 0.975, g: 0.45, trail: true, size: 1.4 });
+    });
+    sphereDirs(Math.round(60 * k), (dx, dy, dz) => {
+      const s = 1.6 * rand(0.95, 1.05);
+      spark(x, y, z, dx * s, dy * s, dz * s, { color: r.color2, maxLife: rand(60, 75), drag: 0.97, g: 0.35, size: 2.2 });
+    });
+  } else {
+    // 棕櫚：只有幾條粗粗的手臂往上斜斜張開，每條手臂一路灑下金色火花
+    const arms = 7;
+    const rot = Math.random() * Math.PI * 2;
+    for (let i = 0; i < arms; i++) {
+      const dy = rand(0.15, 0.85);                    // 偏向上方，才像棕櫚葉
+      const a = rot + (i / arms) * Math.PI * 2 + rand(-0.2, 0.2);
+      const rr = Math.sqrt(1 - dy * dy);
+      const s = rand(3.4, 3.9);
+      spark(x, y, z, Math.cos(a) * rr * s, dy * s, Math.sin(a) * rr * s,
+        { color: '#ffc94a', maxLife: rand(80, 95), drag: 0.982, g: 0.9, trail: true, size: 2.8, emit: true });
+    }
+    sphereDirs(Math.round(36 * k), (dx, dy, dz) => {
+      spark(x, y, z, dx * 1.2, dy * 1.2, dz * 1.2, { color: r.color, maxLife: rand(40, 55), drag: 0.96, g: 0.4, size: 1.4, flicker: true });
+    });
+  }
+  flashes.push({ x, y, z, life: 1 });
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  drawGround();   // 地面只跟相機角度有關，一幀畫一次就夠
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  updateCamera();
+
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影。
+  // 相機一直在轉，所以擦得比平面版快一點，拖尾才不會糊成一片
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.70 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.3)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    if (project(f.x, f.y, f.z, P)) {
+      const size = 280 * SCALE * (P.s / S0);
+      ctx.globalAlpha = 0.2 * f.life;
+      ctx.drawImage(GLOW, P.x - size / 2, P.y - size / 2, size, size);
+    }
+    f.life -= 0.06;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+
+  ctx.strokeStyle = '#fff1d6';
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.px = r.x; r.py = r.y; r.pz = r.z;
+    r.x += r.vx; r.y += r.vy; r.z += r.vz; r.vy -= GRAVITY;
+    spark(r.x, r.y, r.z, rand(-0.3, 0.3), rand(-1.2, -0.5), rand(-0.3, 0.3), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    if (project(r.px, r.py, r.pz, Q) && project(r.x, r.y, r.z, P)) {
+      ctx.globalAlpha = 0.5 + 0.5 * nearness(P.z);
+      ctx.lineWidth = Math.max(1, 2 * SCALE * (P.s / S0));
+      ctx.beginPath(); ctx.moveTo(Q.x, Q.y); ctx.lineTo(P.x, P.y); ctx.stroke();
+    }
+    if (r.vy <= 0) { burst(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y; p.pz = p.z;
+    p.vx *= p.drag; p.vz *= p.drag;
+    p.vy = p.vy * p.drag - GRAVITY * p.g;   // 3D 的重力只往 −y 拉
+    p.x += p.vx; p.y += p.vy; p.z += p.vz;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0 || p.y < 0) {
+      // 把最後一顆搬過來補位再 pop，比 splice 快（反正畫的順序不重要）
+      particles[i] = particles[particles.length - 1];
+      particles.pop();
+      continue;
+    }
+    // 棕櫚的手臂每兩步灑一顆小火花，留下一條往下垂的金色尾巴
+    if (p.emit && (p.life & 1)) {
+      spark(p.x, p.y, p.z, rand(-0.25, 0.25), rand(-0.3, 0.1), rand(-0.25, 0.25),
+        { color: p.color, maxLife: rand(28, 42), drag: 0.95, g: 0.5, size: 1.1, flicker: true });
+    }
+    if (!project(p.x, p.y, p.z, P)) continue;
+    // 越遠越暗、越小，立體感就是從這裡來的
+    let alpha = Math.min(1, t * 1.6) * (0.35 + 0.65 * nearness(P.z));
+    if (p.flicker && Math.random() < 0.25) alpha *= 0.3;
+    const size = Math.max(0.5, p.size * SCALE * (P.s / S0));
+    ctx.globalAlpha = alpha;
+    if (p.trail) {
+      if (!project(p.px, p.py, p.pz, Q)) continue;
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = size;
+      ctx.beginPath(); ctx.moveTo(Q.x, Q.y); ctx.lineTo(P.x, P.y); ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(P.x, P.y, size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------- 地面 ----------
+// 一個圓盤裡的方格線加一圈外框，轉動時就看得出哪裡是前、哪裡是後
+const GA = { x: 0, y: 0, z: 0, s: 0 };
+const GB = { x: 0, y: 0, z: 0, s: 0 };
+function groundLine(x0, z0, x1, z1, strength) {
+  // 線切成幾小段，每段依遠近給不同透明度：近的亮、遠的淡
+  const N = 8;
+  let a = GA, b = GB;
+  let okA = project(x0, 0, z0, a);
+  for (let k = 1; k <= N; k++) {
+    const okB = project(x0 + ((x1 - x0) * k) / N, 0, z0 + ((z1 - z0) * k) / N, b);
+    if (okA && okB) {
+      gctx.globalAlpha = strength * (0.2 + 0.8 * nearness((a.z + b.z) / 2));
+      gctx.beginPath(); gctx.moveTo(a.x, a.y); gctx.lineTo(b.x, b.y); gctx.stroke();
+    }
+    const tmp = a; a = b; b = tmp;   // 這一段的終點就是下一段的起點，交換兩個物件重複使用
+    okA = okB;
+  }
+}
+
+function drawGround() {
+  gctx.clearRect(0, 0, W, H);
+  if (W < 2 || H < 2) return;
+  gctx.strokeStyle = '#a9a3c9';
+  gctx.lineWidth = 1;
+  const cells = Math.floor(GROUND_R / GRID_STEP);
+  for (let k = -cells; k <= cells; k++) {
+    const c = k * GRID_STEP;
+    const half = Math.sqrt(Math.max(0, GROUND_R * GROUND_R - c * c));   // 只畫在圓盤裡
+    if (half < 1) continue;
+    groundLine(c, -half, c, half, 0.22);
+    groundLine(-half, c, half, c, 0.22);
+  }
+  // 外圈：切成 72 段的多邊形，看起來就是一個透視後的橢圓
+  const SEG = 72;
+  let a = GA, b = GB;
+  let okA = project(GROUND_R, 0, 0, a);
+  for (let i = 1; i <= SEG; i++) {
+    const ang = (i / SEG) * Math.PI * 2;
+    const okB = project(Math.cos(ang) * GROUND_R, 0, Math.sin(ang) * GROUND_R, b);
+    if (okA && okB) {
+      gctx.globalAlpha = 0.12 + 0.4 * nearness((a.z + b.z) / 2);
+      gctx.beginPath(); gctx.moveTo(a.x, a.y); gctx.lineTo(b.x, b.y); gctx.stroke();
+    }
+    const tmp = a; a = b; b = tmp;
+    okA = okB;
+  }
+  // 爆炸把地面照亮：在爆炸點正下方畫一團壓扁的光，俯角越小壓得越扁
+  gctx.globalCompositeOperation = 'lighter';
+  for (const f of flashes) {
+    if (!project(f.x, 0, f.z, GA)) continue;
+    const size = 360 * SCALE * (GA.s / S0);
+    const squash = Math.max(0.12, sinP);
+    gctx.globalAlpha = 0.28 * f.life * clamp(1 - f.y / 500, 0.2, 1);
+    gctx.drawImage(GLOW, GA.x - size / 2, GA.y - (size * squash) / 2, size, size * squash);
+  }
+  gctx.globalCompositeOperation = 'source-over';
+  gctx.globalAlpha = 1;
+}
+
+updateCamera();
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+// 拖曳＝轉視角；按下去到放開移動不到 6px 才算「點一下」，點一下就發射
+const hud = document.getElementById('hud');
+let lastLaunch = -Infinity;
+
+function quiet() { hud.classList.add('is-quiet'); }
+
+canvas.addEventListener('pointerdown', (e) => {
+  quiet();
+  drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, max: 0, t: performance.now() };
+  yawVel = 0; pitchVel = 0;   // 手指按住就停下來，跟抓住地球儀一樣
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 有些瀏覽器不支援就算了 */ }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const now = performance.now();
+  const dx = e.clientX - drag.lx, dy = e.clientY - drag.ly;
+  drag.lx = e.clientX; drag.ly = e.clientY;
+  drag.max = Math.max(drag.max, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy));
+  if (drag.max < 6) return;          // 還在「點一下」的容許範圍內，先不轉
+  canvas.classList.add('is-dragging');
+  // 拖過整個畫面寬大約轉半圈；畫面很寬時不要轉得太慢，很窄時不要轉得太快
+  const k = Math.PI / clamp(W, 300, 900);
+  const dYaw = dx * k, dPitch = dy * k;
+  yaw += dYaw;
+  pitch = clamp(pitch + dPitch, PITCH_MIN, PITCH_MAX);
+  // 記下「每 1/60 秒轉多少」當作放開後的慣性；用時間換算，120Hz 螢幕的觸控事件才不會讓慣性變小
+  const dt = Math.max(4, now - drag.t);
+  drag.t = now;
+  yawVel = clamp(yawVel * 0.5 + ((dYaw * 1000) / 60 / dt) * 0.5, -0.12, 0.12);
+  pitchVel = clamp(pitchVel * 0.5 + ((dPitch * 1000) / 60 / dt) * 0.5, -0.06, 0.06);
+});
+
+function endDrag(e, cancelled) {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!cancelled && drag.max < 6) {
+    launch();
+    lastLaunch = performance.now();
+  } else if (performance.now() - drag.t > 90) {
+    // 手指停住一下才放開，就不要再滑
+    yawVel = 0; pitchVel = 0;
+  }
+  drag = null;
+  canvas.classList.remove('is-dragging');
+}
+canvas.addEventListener('pointerup', (e) => endDrag(e, false));
+canvas.addEventListener('pointercancel', (e) => endDrag(e, true));
+
+// 鍵盤也能玩：方向鍵轉視角，空白鍵或 Enter 發射
+addEventListener('keydown', (e) => {
+  if (e.target.closest && e.target.closest('a')) return;   // 焦點在連結上時，Enter 要留給連結
+  if (e.key === 'ArrowLeft') yawVel = -0.03;
+  else if (e.key === 'ArrowRight') yawVel = 0.03;
+  else if (e.key === 'ArrowUp') pitchVel = -0.02;
+  else if (e.key === 'ArrowDown') pitchVel = 0.02;
+  else if (e.key === ' ' || e.key === 'Enter') { launch(); lastLaunch = performance.now(); }
+  else return;
+  e.preventDefault();
+  quiet();
+});
+
+// 沒人操作時自己放，嵌在作品頁裡也不會是一片黑
+if (!reduceMotion) {
+  setInterval(() => {
+    if (document.hidden || performance.now() - lastLaunch < 4000) return;
+    launch();
+  }, 1300);
+}
+launch();
+</script>
+</body>
+</html>

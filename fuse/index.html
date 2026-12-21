@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>引信｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  /* 引信線畫布在下面，只負責顯示；手指的事件都交給上面的火花畫布 */
+  #fuse { pointer-events: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+</style>
+</head>
+<body>
+<canvas id="fuse"></canvas>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>引信</h1>
+  <p>按住畫一條線，放開就點火，燒到盡頭會爆炸</p>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 兩張畫布疊在一起：
+//   下面的 fuse 畫引信線，每一幀整張清掉重畫（線燒掉一段就少一段）；
+//   上面的 sky 畫火花與爆炸，用 destination-out 慢慢擦淡，留下殘影。
+// 引信線如果畫在 sky 上，每一步重畫又沒擦乾淨，會越疊越亮，所以分開。
+const fuseCanvas = document.getElementById('fuse');
+const fctx = fuseCanvas.getContext('2d');
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, SCALE = 1;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  for (const [c, g] of [[canvas, ctx], [fuseCanvas, fctx]]) {
+    c.width = W * dpr; c.height = H * dpr;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結
+if (window.top !== window) document.getElementById('back').hidden = true;
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 600 : 2400;
+const MAX_FUSES = 10;
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const EMBER = ['#fff3d1', '#ffd27a', '#ffb347', '#ff9a3c'];   // 引信燃燒的火星顏色
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// 光暈貼圖：先在小畫布上畫好一次放射漸層，之後每步直接貼上去，
+// 不必每一幀都 new 一個漸層物件，手機上比較省。
+function makeGlow(r, g, b) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const grad = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+  grad.addColorStop(0.3, `rgba(${r}, ${g}, ${b}, 0.4)`);
+  grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+  x.fillStyle = grad;
+  x.fillRect(0, 0, 64, 64);
+  return c;
+}
+const HEAD_GLOW = makeGlow(255, 200, 120);   // 火頭
+const FLASH_GLOW = makeGlow(255, 240, 210);  // 爆炸瞬間的閃光
+
+// ---------- 路徑 ----------
+// 引信燒的速度：每秒走幾 px，跟著畫面縮放
+const FUSE_SPEED = 170;
+const MIN_FUSE = 30;   // 短於這個長度就當成「點一下」，直接在那裡爆
+
+// 把折線換算成「累積長度」：cum[i] 是從起點走到第 i 個點的距離。
+// 有了它，「已經燒了 d px」就能直接查出火頭在哪一段、在那段的哪裡。
+function makeTrack(pts) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  return { pts, cum, len: cum[cum.length - 1] };
+}
+
+const drawings = new Map();   // pointerId → 正在畫的點；可以好幾根手指同時畫
+const autoDraws = [];         // 自動示範中「正在畫出來」的引信
+const fuses = [];             // 已點火、燒到一半的引信
+const particles = [];
+const flashes = [];
+
+function light(pts) {
+  if (!pts.length) return;
+  const track = makeTrack(pts);
+  if (track.len < MIN_FUSE) {
+    const p = pts[pts.length - 1];
+    burst(p.x, p.y);
+    return;
+  }
+  if (fuses.length >= MAX_FUSES) fuses.shift();   // 太多條就讓最舊的直接消失，保持順暢
+  fuses.push({ ...track, d: 0, seg: 0 });
+}
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.045;   // 每步往下加的速度
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, px: x, py: y, vx, vy, life: 0, ...opts });
+}
+
+function burst(x, y) {
+  const color = pick(COLORS);
+  const trail = Math.random() < 0.5;   // 一半是牡丹（圓點），一半是菊花（拖尾）
+  const count = 150;
+  const speed = rand(3.8, 4.8) * SCALE;
+  for (let i = 0; i < count; i++) {
+    // 在球面上平均取方向，再投影到平面：中間密、邊緣疏，看起來才像立體的球
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * Math.sqrt(1 - Math.random() ** 2);
+    spark(x, y, Math.cos(a) * s, Math.sin(a) * s, {
+      color, maxLife: rand(60, 85), drag: trail ? 0.97 : 0.965, g: 1, trail, size: trail ? 1.6 : 2.2,
+    });
+  }
+  // 中心一小撮白金色，讓爆點更亮
+  for (let i = 0; i < 24; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = rand(0.5, 2) * SCALE;
+    spark(x, y, Math.cos(a) * s, Math.sin(a) * s, { color: '#fff3d1', maxLife: rand(20, 35), drag: 0.93, g: 0.5, size: 1.4 });
+  }
+  flashes.push({ x, y, life: 1 });
+}
+
+// ---------- 自動示範 ----------
+// 隨機一條彎彎的引信：三次貝茲曲線，從畫面下方彎到上方，再取樣成折線
+function autoFuse() {
+  if (W < 80 || H < 80) return;   // iframe 還沒有尺寸時先不畫，避免算出 NaN
+  const p0 = { x: rand(W * 0.15, W * 0.85), y: H * rand(0.8, 0.92) };
+  const p3 = { x: rand(W * 0.2, W * 0.8), y: H * rand(0.18, 0.42) };
+  // 兩個控制點往左右甩開，線才會彎；夾在畫面內，避免彎出去
+  const c1 = { x: clamp(p0.x + rand(-0.6, 0.6) * W, W * 0.05, W * 0.95), y: clamp(p0.y + (p3.y - p0.y) * 0.33 + rand(-0.1, 0.1) * H, H * 0.12, H * 0.95) };
+  const c2 = { x: clamp(p3.x + rand(-0.6, 0.6) * W, W * 0.05, W * 0.95), y: clamp(p0.y + (p3.y - p0.y) * 0.66 + rand(-0.1, 0.1) * H, H * 0.12, H * 0.95) };
+  const pts = [];
+  const N = 60;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N, u = 1 - t;
+    pts.push({
+      x: u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x,
+      y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y,
+    });
+  }
+  // 一點一點「畫」出來，看起來像有人在畫，畫完再點火
+  autoDraws.push({ pts, shown: 1 });
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  let stepped = false;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; stepped = true; }
+  // 引信線整張重畫，一幀畫一次就夠了
+  if (stepped) drawFuses();
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = autoDraws.length - 1; i >= 0; i--) {
+    const a = autoDraws[i];
+    a.shown += 2;
+    if (a.shown >= a.pts.length) { autoDraws.splice(i, 1); light(a.pts); }
+  }
+
+  const perStep = FUSE_SPEED * SCALE / 60;
+  for (let i = fuses.length - 1; i >= 0; i--) {
+    const f = fuses[i];
+    f.d += perStep;
+    if (f.d >= f.len) {
+      const end = f.pts[f.pts.length - 1];
+      burst(end.x, end.y);
+      fuses.splice(i, 1);
+      continue;
+    }
+    // 火頭在第 seg 段上：往前推到 cum[seg+1] ≥ d 為止，再在這段裡按比例內插
+    while (f.cum[f.seg + 1] < f.d) f.seg++;
+    const head = headOf(f);
+    // 火頭往四面八方噴小火星，有些往下掉
+    const n = reduceMotion ? 2 : 4;
+    for (let k = 0; k < n; k++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rand(0.8, 3.2) * SCALE;
+      spark(head.x, head.y, Math.cos(a) * s, Math.sin(a) * s - 0.6 * SCALE, {
+        color: pick(EMBER), maxLife: rand(10, 22), drag: 0.92, g: 0.8, trail: true, size: 1.2,
+      });
+    }
+    const g = (36 + Math.random() * 10) * SCALE;   // 大小微微跳動，像在劈啪燃燒
+    ctx.drawImage(HEAD_GLOW, head.x - g / 2, head.y - g / 2, g, g);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(head.x, head.y, 2 * SCALE, 0, Math.PI * 2); ctx.fill();
+  }
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    const r = 150 * SCALE;
+    ctx.globalAlpha = 0.35 * f.life;
+    ctx.drawImage(FLASH_GLOW, f.x - r, f.y - r, r * 2, r * 2);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y;
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) {
+      // 順序不重要，拿最後一個補進來比 splice 省力
+      particles[i] = particles[particles.length - 1];
+      particles.pop();
+      continue;
+    }
+    ctx.globalAlpha = Math.min(1, t * 1.6);
+    if (p.trail) {
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function headOf(f) {
+  const a = f.pts[f.seg], b = f.pts[f.seg + 1];
+  const segLen = f.cum[f.seg + 1] - f.cum[f.seg];
+  const k = segLen > 0 ? (f.d - f.cum[f.seg]) / segLen : 0;
+  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+}
+
+function tracePath(pts, from, to) {
+  for (let i = from; i < to; i++) fctx.lineTo(pts[i].x, pts[i].y);
+}
+
+function drawFuses() {
+  fctx.clearRect(0, 0, W, H);
+  fctx.lineCap = 'round';
+  fctx.lineJoin = 'round';
+  fctx.lineWidth = 2 * SCALE;
+  const dash = [7 * SCALE, 6 * SCALE];
+  const period = dash[0] + dash[1];
+
+  // 正在畫的線：暗暗的虛線，表示還沒點火
+  fctx.setLineDash(dash);
+  fctx.lineDashOffset = 0;
+  fctx.strokeStyle = 'rgba(244, 239, 230, 0.35)';
+  fctx.beginPath();
+  for (const d of drawings.values()) {
+    if (d.pts.length < 2) continue;
+    fctx.moveTo(d.pts[0].x, d.pts[0].y);
+    tracePath(d.pts, 1, d.pts.length);
+  }
+  for (const a of autoDraws) {
+    fctx.moveTo(a.pts[0].x, a.pts[0].y);
+    tracePath(a.pts, 1, Math.min(a.shown, a.pts.length));
+  }
+  fctx.stroke();
+
+  // 自動示範的「筆尖」：一個小白點，看得出是在畫
+  fctx.setLineDash([]);
+  fctx.fillStyle = 'rgba(244, 239, 230, 0.7)';
+  for (const a of autoDraws) {
+    const p = a.pts[Math.min(a.shown, a.pts.length) - 1];
+    fctx.beginPath(); fctx.arc(p.x, p.y, 3.5 * SCALE, 0, Math.PI * 2); fctx.fill();
+  }
+
+  // 點了火的引信：只畫還沒燒到的那一段。
+  // 虛線的起點會跟著火頭移動，所以把 lineDashOffset 設成「已燒長度」，
+  // 虛線的花紋才會釘在原地，不會跟著火頭一起滑動。
+  fctx.setLineDash(dash);
+  fctx.strokeStyle = 'rgba(255, 214, 160, 0.55)';
+  for (const f of fuses) {
+    const head = headOf(f);
+    fctx.lineDashOffset = f.d % period;
+    fctx.beginPath();
+    fctx.moveTo(head.x, head.y);
+    tracePath(f.pts, f.seg + 1, f.pts.length);
+    fctx.stroke();
+  }
+  fctx.setLineDash([]);
+}
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+const hud = document.getElementById('hud');
+let lastTouch = -Infinity;
+
+canvas.addEventListener('pointerdown', (e) => {
+  // 抓住這根手指：就算滑出畫布，後續移動也會送到這裡
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 有些瀏覽器不支援，不影響使用 */ }
+  drawings.set(e.pointerId, { pts: [{ x: e.clientX, y: e.clientY }] });
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+});
+canvas.addEventListener('pointermove', (e) => {
+  const d = drawings.get(e.pointerId);
+  if (!d) return;   // 滑鼠沒按住時移動，不算在畫
+  const p = d.pts[d.pts.length - 1];
+  // 每隔 4px 才記一點：點太密浪費，太疏又會變成折得很明顯的線
+  if (Math.hypot(e.clientX - p.x, e.clientY - p.y) >= 4 && d.pts.length < 3000) {
+    d.pts.push({ x: e.clientX, y: e.clientY });
+  }
+  lastTouch = performance.now();
+});
+canvas.addEventListener('pointerup', (e) => {
+  const d = drawings.get(e.pointerId);
+  if (!d) return;
+  drawings.delete(e.pointerId);
+  const p = d.pts[d.pts.length - 1];
+  if (p.x !== e.clientX || p.y !== e.clientY) d.pts.push({ x: e.clientX, y: e.clientY });
+  light(d.pts);
+  lastTouch = performance.now();
+});
+// 手勢被系統中斷（例如來電、切換 App）時，畫到一半的線就不點了
+function cancel(e) { drawings.delete(e.pointerId); }
+canvas.addEventListener('pointercancel', cancel);
+canvas.addEventListener('lostpointercapture', cancel);
+// 長按時不要跳出右鍵選單，才不會打斷畫線
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// 沒人操作時自己畫引信、自己點火，嵌在作品頁裡也不會是一片黑
+if (!reduceMotion) {
+  setInterval(() => {
+    if (document.hidden || drawings.size || performance.now() - lastTouch < 5000) return;
+    if (fuses.length + autoDraws.length >= 3) return;
+    autoFuse();
+  }, 1800);
+}
+autoFuse();
+</script>
+</body>
+</html>

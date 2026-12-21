@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>形狀煙火｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+    --focus: #63c5ff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+  /* 窄螢幕上工具列會蓋到左下角，把連結移到工具列上方 */
+  @media (max-width: 560px) {
+    .back { bottom: calc(132px + env(safe-area-inset-bottom)); }
+  }
+
+  /* ---------- 工具列 ---------- */
+  .toolbar {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    width: max-content; max-width: calc(100vw - 16px);
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 4px 6px;
+    background: rgba(11, 9, 32, .72);
+    border: 1px solid rgba(169, 163, 201, .25);
+    border-radius: 18px;
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    user-select: none; -webkit-user-select: none;
+  }
+  .row {
+    /* 留 6px 內距：選中的白環和焦點框會超出按鈕外面，太小會被捲動區切掉 */
+    display: flex; gap: 8px; padding: 6px;
+    /* 太窄放不下時可以左右滑，不會被擠爆 */
+    overflow-x: auto; scrollbar-width: none;
+    touch-action: pan-x;
+  }
+  .row::-webkit-scrollbar { display: none; }
+  /* 用左右 auto 邊界置中：比 justify-content: center 好，內容超出時左邊不會被切掉 */
+  .row > :first-child { margin-left: auto; }
+  .row > :last-child { margin-right: auto; }
+  .toolbar button {
+    flex: none; font: inherit; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  .chip {
+    min-height: 38px; padding: 0 15px;
+    font-size: 14px; color: var(--muted);
+    background: transparent;
+    border: 1px solid rgba(169, 163, 201, .4);
+    border-radius: 999px;
+  }
+  .chip:hover { color: var(--ink); }
+  /* 選中：整顆變亮底深字，一眼就看得出來 */
+  .chip[aria-pressed="true"] {
+    color: var(--deep); background: var(--ink); border-color: var(--ink); font-weight: 600;
+  }
+  .swatch {
+    width: 34px; height: 34px; padding: 0;
+    border-radius: 50%; border: 0;
+    background: var(--c);
+  }
+  /* 選中：外面多一圈白環（中間隔一圈深色，淺色色票也看得清楚） */
+  .swatch[aria-pressed="true"] {
+    box-shadow: 0 0 0 3px var(--deep), 0 0 0 5px var(--ink);
+  }
+  .swatch.rainbow {
+    background: conic-gradient(#ff5a6e, #ff9a3c, #ffc94a, #7ee2a8, #63c5ff, #b88cff, #ff5a6e);
+  }
+  /* 鍵盤操作時的焦點框，用虛線和選中的實線白環區分 */
+  .toolbar button:focus-visible {
+    outline: 2px dashed var(--focus); outline-offset: 4px;
+  }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>形狀煙火</h1>
+  <p>選形狀和顏色，點夜空發射</p>
+</div>
+<a class="back" id="back" href="../">全部範例</a>
+
+<div class="toolbar" id="toolbar">
+  <div class="row" role="group" aria-label="形狀">
+    <button type="button" class="chip" data-shape="heart" aria-pressed="true">愛心</button>
+    <button type="button" class="chip" data-shape="star" aria-pressed="false">星星</button>
+    <button type="button" class="chip" data-shape="ring" aria-pressed="false">圓環</button>
+    <button type="button" class="chip" data-shape="smiley" aria-pressed="false">笑臉</button>
+  </div>
+  <div class="row" role="group" aria-label="顏色">
+    <button type="button" class="swatch" data-color="#ff5a6e" style="--c: #ff5a6e" aria-label="鍶紅" title="鍶紅" aria-pressed="false"></button>
+    <button type="button" class="swatch" data-color="#7ee2a8" style="--c: #7ee2a8" aria-label="鋇綠" title="鋇綠" aria-pressed="false"></button>
+    <button type="button" class="swatch" data-color="#63c5ff" style="--c: #63c5ff" aria-label="銅藍" title="銅藍" aria-pressed="false"></button>
+    <button type="button" class="swatch" data-color="#ffc94a" style="--c: #ffc94a" aria-label="鈉金" title="鈉金" aria-pressed="false"></button>
+    <button type="button" class="swatch" data-color="#b88cff" style="--c: #b88cff" aria-label="鉀紫" title="鉀紫" aria-pressed="false"></button>
+    <button type="button" class="swatch" data-color="#ff9a3c" style="--c: #ff9a3c" aria-label="鈣橘" title="鈣橘" aria-pressed="false"></button>
+    <button type="button" class="swatch rainbow" data-color="rainbow" aria-label="彩虹" title="彩虹" aria-pressed="true"></button>
+  </div>
+</div>
+
+<script>
+// ---------- 畫布 ----------
+// 畫布每一格的像素數跟著螢幕密度（最多 2 倍），手機上才不會糊。
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+const toolbar = document.getElementById('toolbar');
+let W = 0, H = 0, SCALE = 1;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結
+if (window.top !== window) document.getElementById('back').hidden = true;
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 600 : 2400;
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const SHAPES = ['heart', 'star', 'ring', 'smiley'];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// 彩虹色：依粒子的角度上色。先把 36 種色相的字串做好，之後直接拿，不必每顆粒子都組字串
+const HUES = Array.from({ length: 36 }, (_, i) => `hsl(${i * 10}, 100%, 68%)`);
+const hueAt = (angle) => HUES[((Math.round(angle / (Math.PI * 2) * 36) % 36) + 36) % 36];
+
+// 閃光貼圖：先畫好一次放射漸層，之後每步直接貼，不必每一幀 new 漸層物件
+const FLASH = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const grad = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255, 240, 210, 1)');
+  grad.addColorStop(1, 'rgba(255, 240, 210, 0)');
+  x.fillStyle = grad;
+  x.fillRect(0, 0, 64, 64);
+  return c;
+})();
+
+// ---------- 形狀 ----------
+// 每個形狀回傳一串「單位座標」的點（大約落在半徑 1 的圓裡，y 朝下）。
+// 爆炸時每顆粒子的速度 = 這個點 × 速度；所有粒子用同樣的阻力一起減速，
+// 所以整群粒子會「等比例放大」，飛到哪裡都還是那個形狀。
+function shapePoints(shape) {
+  const pts = [];
+  if (shape === 'heart') {
+    // 心形參數式：x = 16sin³t，y = 13cos t − 5cos2t − 2cos3t − cos4t
+    // 除以 17 縮成單位大小；數學座標 y 朝上、螢幕 y 朝下，所以 y 加負號翻過來
+    const n = 84;
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2;
+      const x = 16 * Math.sin(t) ** 3;
+      const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+      pts.push([x / 17, -y / 17 - 0.15]);   // 心形下面的尖角比上面的圓弧離中心遠，整個往上挪一點才置中
+    }
+  } else if (shape === 'star') {
+    // 五角星：外圈 5 個尖角、內圈 5 個凹角輪流排，共 10 個頂點，
+    // 再沿著每條邊平均插點，粒子才會排成直直的邊
+    const corners = [];
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const r = i % 2 === 0 ? 1 : 0.42;
+      corners.push([Math.cos(a) * r, Math.sin(a) * r]);
+    }
+    const perEdge = 9;
+    for (let i = 0; i < 10; i++) {
+      const a = corners[i], b = corners[(i + 1) % 10];
+      for (let k = 0; k < perEdge; k++) {
+        const t = k / perEdge;
+        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+  } else if (shape === 'ring') {
+    // 圓環：把圓壓扁成橢圓，就像從斜斜的角度看一個立體的環
+    const tilt = rand(0.3, 0.75);
+    const n = 72;
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2;
+      pts.push([Math.cos(t), Math.sin(t) * tilt]);
+    }
+  } else {
+    // 笑臉：臉的外圈 + 兩個眼睛 + 嘴巴的弧線
+    for (let i = 0; i < 44; i++) {
+      const t = (i / 44) * Math.PI * 2;
+      pts.push([Math.cos(t), Math.sin(t)]);
+    }
+    for (const ex of [-0.36, 0.36]) {
+      pts.push([ex, -0.3]);
+      for (let i = 0; i < 6; i++) {
+        const t = (i / 6) * Math.PI * 2;
+        pts.push([ex + Math.cos(t) * 0.09, -0.3 + Math.sin(t) * 0.09]);
+      }
+    }
+    // 嘴巴：圓心下方的一段弧，角度 0.2π～0.8π 在螢幕上是「往下彎」，所以是笑的
+    for (let i = 0; i <= 18; i++) {
+      const t = Math.PI * (0.2 + (0.6 * i) / 18);
+      pts.push([Math.cos(t) * 0.58, 0.02 + Math.sin(t) * 0.58]);
+    }
+  }
+  return pts;
+}
+
+// 隨機旋轉的角度範圍：愛心、笑臉轉太多就認不出來，圓環則怎麼轉都好看
+const SPIN = { heart: 0.3, smiley: 0.3, star: 0.6, ring: Math.PI };
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.045;   // 每步往下加的速度
+const DRAG = 0.955;      // 形狀粒子的空氣阻力
+const rockets = [];
+const particles = [];
+const flashes = [];
+
+// 形狀的半徑：跟著畫面縮放，但不能比畫面（扣掉工具列）還大
+function shapeRadius() {
+  return Math.max(30, Math.min(110 * SCALE, W * 0.38, (H - 150) * 0.4));
+}
+
+function launch(tx, ty, shape, color) {
+  if (W < 50 || H < 50) return;   // iframe 還沒有尺寸時先不放，避免算出 NaN
+  // 目標點夾在安全範圍內：整個形狀炸開後不會跑出畫面、也不會被工具列蓋住
+  const R = shapeRadius();
+  const barTop = toolbar.getBoundingClientRect().top;
+  tx = clamp(tx, R + 10, Math.max(R + 10, W - R - 10));
+  ty = clamp(ty, R + 10, Math.max(R + 10, Math.min(barTop - R - 10, H * 0.7)));
+  // 從畫面底部射向 (tx, ty)：用「上升到最高點剛好停住」反推初速度
+  const x = tx + rand(-40, 40);
+  const vy = -Math.sqrt(2 * GRAVITY * Math.max(40, H - ty));
+  const frames = -vy / GRAVITY;
+  rockets.push({ x, y: H, vx: (tx - x) / frames, vy, shape, color });
+}
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, vx, vy, life: 0, ...opts });
+}
+
+function burst(r) {
+  const R = shapeRadius();
+  // 阻力每步把速度乘上 DRAG，總共能飛的距離約是 初速 ÷ (1 − DRAG)，
+  // 反過來，要飛到半徑 R，初速就是 R × (1 − DRAG)
+  const speed = R * (1 - DRAG);
+  const rot = rand(-SPIN[r.shape], SPIN[r.shape]);
+  const cos = Math.cos(rot), sin = Math.sin(rot);
+  const rainbow = r.color === 'rainbow';
+  for (const [px, py] of shapePoints(r.shape)) {
+    // 一點點隨機抖動，看起來比較自然，但不至於糊掉形狀
+    const j = 1 + rand(-0.04, 0.04);
+    const ux = px * j + rand(-0.02, 0.02);
+    const uy = py * j + rand(-0.02, 0.02);
+    const x = ux * cos - uy * sin;
+    const y = ux * sin + uy * cos;
+    spark(r.x, r.y, x * speed, y * speed, {
+      color: rainbow ? hueAt(Math.atan2(y, x)) : r.color,
+      maxLife: rand(80, 100), drag: DRAG, g: 0.25, size: 2.1,
+    });
+  }
+  // 少量填充火花：散在形狀內部，讓爆炸不會只有一條細線
+  for (let i = 0; i < 18; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * rand(0.1, 0.6);
+    spark(r.x, r.y, Math.cos(a) * s, Math.sin(a) * s, {
+      color: rainbow ? '#fff3d1' : r.color, maxLife: rand(35, 55), drag: DRAG, g: 0.4, size: 1.2,
+    });
+  }
+  flashes.push({ x: r.x, y: r.y, life: 1 });
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    const r = 140 * SCALE;
+    ctx.globalAlpha = 0.22 * f.life;
+    ctx.drawImage(FLASH, f.x - r, f.y - r, r * 2, r * 2);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.x += r.vx; r.y += r.vy; r.vy += GRAVITY;
+    spark(r.x, r.y, rand(-0.3, 0.3), rand(0.5, 1.2), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    ctx.fillStyle = '#fff1d6';
+    ctx.fillRect(r.x - 1.5, r.y - 1.5, 3, 3);
+    if (r.vy >= 0) { burst(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) {
+      // 順序不重要，拿最後一個補進來比 splice 省力
+      particles[i] = particles[particles.length - 1];
+      particles.pop();
+      continue;
+    }
+    let alpha = Math.min(1, t * 1.6);
+    // 快熄滅時閃爍一下，像真的煙火尾聲
+    if (t < 0.3 && Math.random() < 0.3) alpha *= 0.3;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+const hud = document.getElementById('hud');
+let lastTouch = -Infinity;
+let currentShape = 'heart';
+let currentColor = 'rainbow';
+
+// 只聽畫布的 pointerdown：工具列是另一個元素，點按鈕不會穿透到夜空去發射
+canvas.addEventListener('pointerdown', (e) => {
+  launch(e.clientX, e.clientY, currentShape, currentColor);
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+});
+
+// 用 click（而不是 pointerdown）切換：滑鼠、觸控、鍵盤的 Enter／空白鍵都會觸發
+toolbar.addEventListener('click', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const group = btn.dataset.shape ? '[data-shape]' : '[data-color]';
+  if (btn.dataset.shape) currentShape = btn.dataset.shape;
+  else currentColor = btn.dataset.color;
+  for (const b of toolbar.querySelectorAll(group)) b.setAttribute('aria-pressed', String(b === btn));
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+});
+
+// 沒人操作時自己放，形狀和顏色都隨機，嵌在作品頁裡也不會是一片黑
+if (!reduceMotion) {
+  setInterval(() => {
+    if (document.hidden || performance.now() - lastTouch < 5000) return;
+    launch(rand(W * 0.2, W * 0.8), rand(H * 0.2, H * 0.45), pick(SHAPES), Math.random() < 0.3 ? 'rainbow' : pick(COLORS));
+  }, 1500);
+}
+launch(W * 0.5, H * 0.35, 'heart', 'rainbow');
+</script>
+</body>
+</html>

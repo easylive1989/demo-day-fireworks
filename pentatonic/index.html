@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>五聲音階｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+
+  /* 五條直的音道：用 HTML 畫在畫布後面，畫布的殘影效果就不會把它擦掉 */
+  .lanes { position: fixed; inset: 0; display: flex; pointer-events: none; }
+  .lane { position: relative; flex: 1; }
+  .lane + .lane { border-left: 1px solid rgba(255, 255, 255, .06); }
+  /* 每條音道底部淡淡的一層自己的顏色 */
+  .lane::before {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(to top, var(--c), transparent 35%);
+    opacity: .1;
+  }
+  .lane span {
+    position: absolute; left: 0; right: 0; text-align: center;
+    bottom: calc(40px + env(safe-area-inset-bottom));  /* 讓出左下角「全部範例」的位置 */
+    font-size: 16px; color: var(--c); opacity: .55;
+  }
+  .in-frame .lane span { bottom: calc(12px + env(safe-area-inset-bottom)); }
+  /* 三個八度的分界線：越上面音越高 */
+  .lanes::before, .lanes::after {
+    content: ""; position: absolute; left: 0; right: 0;
+    border-top: 1px dashed rgba(255, 255, 255, .05);
+  }
+  .lanes::before { top: 33.33%; }
+  .lanes::after { top: 66.67%; }
+
+  .sound {
+    position: fixed; right: 12px; top: 12px;
+    min-height: 40px; padding: 0 14px;
+    font: inherit; font-size: 13px; color: var(--ink);
+    background: rgba(255, 255, 255, .08);
+    border: 1px solid rgba(255, 255, 255, .2); border-radius: 20px;
+    cursor: pointer;
+  }
+  .sound[aria-pressed="true"] { border-color: #ffc94a; }
+  .sound:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div class="lanes" aria-hidden="true">
+  <div class="lane" style="--c: #ff5a6e"><span>宮</span></div>
+  <div class="lane" style="--c: #ff9a3c"><span>商</span></div>
+  <div class="lane" style="--c: #ffc94a"><span>角</span></div>
+  <div class="lane" style="--c: #7ee2a8"><span>徵</span></div>
+  <div class="lane" style="--c: #63c5ff"><span>羽</span></div>
+</div>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>五聲音階</h1>
+  <p>點不同位置放煙火，越高音越高</p>
+</div>
+<button class="sound" id="sound" type="button" aria-pressed="false">聲音：關</button>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 畫布每一格的像素數跟著螢幕密度（最多 2 倍），手機上才不會糊。
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, SCALE = 1;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結，音名也往下貼一點
+if (window.top !== window) {
+  document.getElementById('back').hidden = true;
+  document.documentElement.classList.add('in-frame');
+}
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 600 : 2400;
+
+// 煙火的顏色來自金屬鹽。五條音道各用一色：鍶紅、鈣橘、鈉金、鋇綠、銅藍（跟上面 HTML 的 --c 一樣）
+const LANE_COLORS = ['#ff5a6e', '#ff9a3c', '#ffc94a', '#7ee2a8', '#63c5ff'];
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// 爆炸閃光：漸層只在這裡畫一次到小畫布上，之後每幀直接貼圖，不必每幀重新建立漸層
+const glow = document.createElement('canvas');
+glow.width = glow.height = 128;
+{
+  const g = glow.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 240, 210, 1)');
+  grad.addColorStop(1, 'rgba(255, 240, 210, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+}
+
+// ---------- 音階 ----------
+// 五聲音階只用五個音：宮商角徵羽 ＝ C D E G A。
+// 這五個音任意亂彈都很和諧，因為裡面沒有會互相「打架」的半音。
+// 數字是比 C 高幾個半音；每高一個半音，頻率乘上 2 的 1/12 次方。
+const SEMITONES = [0, 2, 4, 7, 9];
+const BASE = 261.63;   // C4（中央 Do）的頻率
+// level 0、1、2 是低、中、高三個八度；每高一個八度頻率剛好加倍
+const noteFreq = (lane, level) => BASE * Math.pow(2, level + SEMITONES[lane] / 12);
+
+// 點的位置換算成音：x 決定哪條音道（哪個音），y 決定哪個八度
+const laneOf = (x) => clamp(Math.floor(x / (W / 5)), 0, 4);
+const levelOf = (y) => clamp(Math.floor((1 - y / H) * 3), 0, 2);
+
+// ---------- 聲音（Web Audio 合成） ----------
+// 瀏覽器規定：要使用者點過畫面後才能出聲，所以 AudioContext 等第一次點擊才建立
+let audio = null;
+let master = null;
+let noise = null;
+let soundOn = false;
+let soundChosen = false;   // 使用者自己按過開關後，就照他的選擇，不再自動打開
+
+function initAudio() {
+  if (audio) {
+    if (audio.state === 'suspended') audio.resume();
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audio = new AC();
+  // 很多音同時響時用壓縮器壓住，避免破音；總音量刻意調小，不會嚇到人
+  const comp = audio.createDynamicsCompressor();
+  master = audio.createGain();
+  master.gain.value = 0.22;
+  master.connect(comp);
+  comp.connect(audio.destination);
+  // 「砰」的聲音用白噪音做：先準備一段 0.3 秒的隨機數字，之後每次重複使用
+  noise = audio.createBuffer(1, Math.floor(audio.sampleRate * 0.3), audio.sampleRate);
+  const data = noise.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  if (audio.state === 'suspended') audio.resume();
+}
+
+function playNote(lane, level) {
+  if (!audio || !soundOn || audio.state !== 'running') return;
+  const t = audio.currentTime;
+  const freq = noteFreq(lane, level);
+  const dur = 1.5 - level * 0.35;   // 高音短一點、低音長一點，像撥弦
+
+  // 撥弦聲：三角波當主體，加一個高八度的正弦波讓音色亮一點；
+  // 音量 8 毫秒內衝到最大，再用指數曲線慢慢消失（指數衰減聽起來最自然）
+  const env = audio.createGain();
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.exponentialRampToValueAtTime(0.5, t + 0.008);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  env.connect(master);
+
+  const osc = audio.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.value = freq;
+  osc.connect(env);
+
+  const shimmer = audio.createOscillator();
+  shimmer.type = 'sine';
+  shimmer.frequency.value = freq * 2;
+  const shimmerGain = audio.createGain();
+  shimmerGain.gain.value = 0.2;
+  shimmer.connect(shimmerGain);
+  shimmerGain.connect(env);
+
+  osc.start(t); shimmer.start(t);
+  osc.stop(t + dur + 0.05); shimmer.stop(t + dur + 0.05);
+
+  // 爆炸的「砰」：白噪音經過帶通濾波器，只留一段中頻，聽起來比較柔、不刺耳
+  const pop = audio.createBufferSource();
+  pop.buffer = noise;
+  const filter = audio.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = 700 + level * 500;
+  filter.Q.value = 0.9;
+  const popGain = audio.createGain();
+  popGain.gain.setValueAtTime(0.3, t);
+  popGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+  pop.connect(filter);
+  filter.connect(popGain);
+  popGain.connect(master);
+  pop.start(t);
+  pop.stop(t + 0.2);
+}
+
+const soundBtn = document.getElementById('sound');
+function renderSound() {
+  soundBtn.textContent = soundOn ? '聲音：開' : '聲音：關';
+  soundBtn.setAttribute('aria-pressed', String(soundOn));
+}
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.045;   // 每幀往下加的速度
+const rockets = [];
+const particles = [];
+const flashes = [];
+let frame = 0;
+
+// 上升到最高點剛好停住所需的初速度與幀數（等加速度運動：v² = 2gh）
+const flightOf = (ty) => Math.sqrt(2 * GRAVITY * Math.max(1, H - ty)) / GRAVITY;
+
+function launch(x, ty, lane, level) {
+  const vy = -Math.sqrt(2 * GRAVITY * Math.max(1, H - ty));
+  // 直直往上飛，才會留在自己那條音道裡
+  rockets.push({ x, y: H, vy, lane, level });
+}
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, px: x, py: y, vx, vy, life: 0, ...opts });
+}
+
+function burst(r) {
+  const color = LANE_COLORS[r.lane];
+  // 音越高煙火越大一點：粒子多一些、飛得快一些
+  const count = Math.round((60 + r.level * 25) * (reduceMotion ? 0.4 : 1));
+  const speed = (2.6 + r.level * 0.5) * SCALE * rand(0.9, 1.1);
+  const trail = r.level === 2;   // 高音用有拖尾的菊花，低音用圓點的牡丹
+  for (let i = 0; i < count; i++) {
+    // 在球面上平均取方向，再投影到平面：中間密、邊緣疏，看起來才像立體的球
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * Math.sqrt(1 - Math.random() ** 2);
+    spark(r.x, r.y, Math.cos(a) * s, Math.sin(a) * s,
+      { color, maxLife: rand(55, 80), drag: trail ? 0.97 : 0.965, g: 1, size: trail ? 1.6 : 2.1, trail });
+  }
+  flashes.push({ x: r.x, y: r.y, life: 1, r: (100 + r.level * 30) * SCALE });
+  playNote(r.lane, r.level);
+}
+
+// ---------- 自動演奏 ----------
+// 沒人操作時自己放一段旋律。每個音是 [音道, 八度]，0～4 是宮商角徵羽，0～2 是低中高
+const PHRASES = [
+  [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [0, 2], [4, 1], [3, 1]],
+  [[2, 1], [3, 1], [4, 1], [3, 1], [2, 1], [1, 1], [0, 1], [1, 1], [2, 1]],
+  [[4, 2], [3, 2], [2, 2], [3, 2], [4, 2], [2, 1], [0, 1], [0, 0]],
+  [[0, 0], [2, 0], [3, 0], [0, 1], [2, 1], [3, 1], [0, 2]],
+];
+const BEAT = 22;                 // 兩個音之間隔幾幀（約 0.37 秒）
+const queue = [];                // 排好時間、等著發射的火箭
+let phraseIndex = 0;
+let nextPhraseAt = 30;           // 下一段旋律最早可以開始的幀數
+
+function playPhrase() {
+  const notes = PHRASES[phraseIndex++ % PHRASES.length];
+  const targets = notes.map(([lane, level]) => {
+    // 在那條音道、那個八度的範圍裡隨便挑一個點；最低的八度不要太貼近底部
+    const laneW = W / 5;
+    const top = H * (1 - (level + 1) / 3), bottom = H * (1 - level / 3);
+    const y = Math.min(rand(top + (bottom - top) * 0.15, bottom - (bottom - top) * 0.15), H * 0.78);
+    return { lane, level, x: (lane + 0.5) * laneW + rand(-0.25, 0.25) * laneW, y };
+  });
+  // 火箭飛得越高要越久，為了讓「炸開」剛好落在拍子上，
+  // 先算出每支要飛幾幀，再從炸開的時間往回推發射的時間
+  const lead = Math.ceil(Math.max(...targets.map((n) => flightOf(n.y)))) + 10;
+  targets.forEach((n, i) => {
+    const boomAt = frame + lead + i * BEAT;
+    queue.push({ at: Math.round(boomAt - flightOf(n.y)), ...n });
+  });
+  nextPhraseAt = frame + lead + notes.length * BEAT + 120;   // 演完再停 2 秒
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+let lastTouch = -Infinity;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  frame++;
+
+  // 沒人操作 5 秒，而且上一段演完了，就開始下一段
+  if (!reduceMotion && queue.length === 0 && frame >= nextPhraseAt
+      && performance.now() - lastTouch > 5000) playPhrase();
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const q = queue[i];
+    if (frame >= q.at) { launch(q.x, q.y, q.lane, q.level); queue.splice(i, 1); }
+  }
+
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    ctx.globalAlpha = 0.18 * f.life;
+    ctx.drawImage(glow, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.y += r.vy; r.vy += GRAVITY;
+    spark(r.x, r.y, rand(-0.3, 0.3), rand(0.5, 1.2), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    ctx.fillStyle = '#fff1d6';
+    ctx.fillRect(r.x - 1.5, r.y - 1.5, 3, 3);
+    if (r.vy >= 0) { burst(r); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y;
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) { particles.splice(i, 1); continue; }
+    ctx.globalAlpha = Math.min(1, t * 1.6);
+    if (p.trail) {
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+const hud = document.getElementById('hud');
+canvas.addEventListener('pointerdown', (e) => {
+  initAudio();
+  // 第一次點畫面就把聲音打開；如果使用者已經自己按過開關，就照他的選擇
+  if (!soundChosen) { soundOn = true; soundChosen = true; renderSound(); }
+  lastTouch = performance.now();
+  hud.classList.add('is-quiet');
+  queue.length = 0;   // 使用者開始彈了，自動演奏先停下來，不要搶拍子
+
+  const lane = laneOf(e.clientX);
+  const level = levelOf(e.clientY);   // 用點的位置決定八度，火箭再飛到那個高度
+  // 高度夾在畫面 6%～78% 之間：太靠上會炸到畫面外，太靠下火箭還沒升空就炸了
+  launch(e.clientX, clamp(e.clientY, H * 0.06, H * 0.78), lane, level);
+});
+// 有些手機（尤其是 iPhone）要等手指放開才肯讓聲音開始，所以放開時再叫醒一次
+canvas.addEventListener('pointerup', () => {
+  if (audio && audio.state === 'suspended') audio.resume();
+});
+
+soundBtn.addEventListener('click', () => {
+  initAudio();
+  soundChosen = true;
+  soundOn = !soundOn;
+  renderSound();
+  hud.classList.add('is-quiet');
+});
+
+// 減少動態時不自動演奏，只在開頭放一發，畫面不會是一片黑
+if (reduceMotion) launch(W * 0.5, H * 0.3, 2, 1);
+</script>
+</body>
+</html>

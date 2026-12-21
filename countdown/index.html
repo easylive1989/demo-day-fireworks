@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>跨年倒數｜年終 Demo Day 範例煙火</title>
+<link rel="icon" href="../favicon.svg">
+<style>
+  :root {
+    --night: #17143f;
+    --deep: #0b0920;
+    --ink: #f4efe6;
+    --muted: #a9a3c9;
+    --gold: #ffc94a;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    background: radial-gradient(120% 90% at 50% 100%, var(--night), var(--deep) 70%);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 16px; top: 14px; pointer-events: none; transition: opacity .8s; }
+  .hud h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .hud p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .hud.is-quiet { opacity: .35; }
+  /* 真實倒數不跟著標題一起淡掉，所以放在 .hud 外面 */
+  .until {
+    position: fixed; left: 16px; top: 62px; margin: 0;
+    font-size: 12px; color: var(--muted); pointer-events: none;
+    font-variant-numeric: tabular-nums;  /* 數字等寬，秒數跳動時字不會左右晃 */
+  }
+  .back {
+    position: fixed; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; text-decoration: none;
+  }
+  .back:hover, .back:focus-visible { color: var(--ink); }
+
+  /* 畫面正中央的大數字：半透明，煙火從後面透出來 */
+  .stage {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; pointer-events: none;
+  }
+  .num {
+    font-size: min(46vw, 46vh); font-weight: 700; line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: rgba(244, 239, 230, .22);
+    text-shadow: 0 0 40px rgba(255, 201, 74, .25);
+  }
+  .greet {
+    margin: 0; padding: 0 16px; text-align: center;
+    font-size: min(11vw, 64px); font-weight: 700; letter-spacing: .04em;
+    color: var(--ink);
+    text-shadow: 0 0 24px rgba(255, 201, 74, .7), 0 0 4px rgba(255, 90, 110, .6);
+    opacity: 0; transform: scale(.6);
+    transition: opacity 1s, transform 1.2s cubic-bezier(.2, .9, .25, 1.2);
+  }
+  .greet.is-shown { opacity: 1; transform: scale(1); }
+  [hidden] { display: none !important; }
+
+  .go {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: calc(44px + env(safe-area-inset-bottom));
+    height: 44px; padding: 0 22px;
+    font: inherit; font-size: 16px; font-weight: 600;
+    color: var(--deep); background: var(--gold);
+    border: 0; border-radius: 22px; cursor: pointer;
+    box-shadow: 0 0 24px rgba(255, 201, 74, .35);
+  }
+  .in-frame .go { bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .go:active { transform: translateX(-50%) scale(.97); }
+  .go:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<div class="hud" id="hud">
+  <h1>跨年倒數</h1>
+  <p>按「開始倒數」，一起數到新年</p>
+</div>
+<p class="until" id="until" aria-live="off"></p>
+<div class="stage" aria-live="polite">
+  <div class="num" id="num">10</div>
+  <p class="greet" id="greet" hidden>2027 新年快樂</p>
+</div>
+<button class="go" id="go" type="button">開始倒數</button>
+<a class="back" id="back" href="../">全部範例</a>
+
+<script>
+// ---------- 畫布 ----------
+// 畫布每一格的像素數跟著螢幕密度（最多 2 倍），手機上才不會糊。
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, SCALE = 1;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  // 煙火大小跟著畫面放大縮小：手機上不會滿出來，大螢幕上不會太小
+  SCALE = Math.max(0.7, Math.min(1.8, Math.min(W, H) / 600));
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+resize();
+
+// 嵌在作品頁的 iframe 裡時，不顯示「全部範例」連結，按鈕也往下貼一點
+if (window.top !== window) {
+  document.getElementById('back').hidden = true;
+  document.documentElement.classList.add('in-frame');
+}
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = reduceMotion ? 600 : 2600;
+
+// 煙火的顏色來自金屬鹽：鍶紅、鋇綠、銅藍、鈉金、鉀紫、鈣橘
+const COLORS = ['#ff5a6e', '#7ee2a8', '#63c5ff', '#ffc94a', '#b88cff', '#ff9a3c'];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// 爆炸閃光：漸層只在這裡畫一次到小畫布上，之後每幀直接貼圖，不必每幀重新建立漸層
+const glow = document.createElement('canvas');
+glow.width = glow.height = 128;
+{
+  const g = glow.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 240, 210, 1)');
+  grad.addColorStop(1, 'rgba(255, 240, 210, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+}
+
+// ---------- 粒子 ----------
+const GRAVITY = 0.045;   // 每幀往下加的速度
+const TYPES = ['peony', 'chrysanthemum', 'willow', 'ring'];
+const rockets = [];
+const particles = [];
+const flashes = [];
+
+function launch(tx, ty, opts) {
+  // 從畫面底部射向 (tx, ty)：用「上升到最高點剛好停住」反推初速度
+  ty = Math.min(ty, H * 0.75);
+  const x = tx + rand(-40, 40) * SCALE;
+  const vy = -Math.sqrt(2 * GRAVITY * Math.max(1, H - ty));
+  const frames = -vy / GRAVITY;
+  rockets.push({ x, y: H, vx: (tx - x) / frames, vy, color: pick(COLORS), type: pick(TYPES), size: 1, ...opts });
+}
+
+function spark(x, y, vx, vy, opts) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, px: x, py: y, vx, vy, life: 0, ...opts });
+}
+
+// size：1 是一般大小；倒數時每過一秒變大一點，數字越小煙火越大
+function burst(x, y, type, color, size) {
+  const k = reduceMotion ? 0.35 : 1;
+  const count = Math.round((type === 'willow' ? 70 : 100) * size * k);
+  const speed = (type === 'willow' ? 2.4 : rand(3, 4)) * SCALE * (0.6 + 0.4 * size);
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    // 圓環：每個火花速度一樣，所以永遠是一個圈；
+    // 其他：在球面上平均取方向再投影到平面，中間密、邊緣疏，看起來才像立體的球
+    const s = type === 'ring' ? speed : speed * Math.sqrt(1 - Math.random() ** 2);
+    const vx = Math.cos(a) * s, vy = Math.sin(a) * s;
+    if (type === 'peony') {
+      spark(x, y, vx, vy, { color, maxLife: rand(55, 75), drag: 0.965, g: 1, size: 2.2 });
+    } else if (type === 'chrysanthemum') {
+      spark(x, y, vx, vy, { color, maxLife: rand(70, 90), drag: 0.97, g: 1, trail: true, size: 1.6 });
+    } else if (type === 'ring') {
+      spark(x, y, vx, vy, { color, maxLife: rand(60, 75), drag: 0.96, g: 0.6, size: 2 });
+    } else {
+      // 柳：金色、拖很長、往下垂
+      spark(x, y, vx, vy, { color: '#ffc94a', maxLife: rand(120, 160), drag: 0.985, g: 0.55, trail: true, size: 1.2, flicker: true });
+    }
+  }
+  flashes.push({ x, y, life: 1, r: 140 * SCALE * Math.min(1.6, 0.7 + size * 0.4) });
+}
+
+// ---------- 時間軸 ----------
+// 倒數用「物理步數」當時鐘：分頁切到背景時畫面會暫停，倒數也跟著暫停，不會一回來就跳到結束
+const STEP = 60;                    // 1 秒 = 60 步
+const FINALE = 5 * STEP;            // 終場齊放 5 秒
+let state = 'idle';                 // idle → counting → finale → done
+let clock = 0;                      // 這個階段開始後經過的步數
+let shown = 10;                     // 畫面上目前的數字
+
+const num = document.getElementById('num');
+const greet = document.getElementById('greet');
+const go = document.getElementById('go');
+const hud = document.getElementById('hud');
+
+function setNumber(n) {
+  shown = n;
+  num.textContent = String(n);
+  if (reduceMotion || !num.animate) return;
+  // 每換一個數字就「彈」一下：先放大、亮一點，再縮回原本大小
+  num.animate(
+    [{ transform: 'scale(1.35)', color: 'rgba(244, 239, 230, .7)' }, { transform: 'scale(1)', color: 'rgba(244, 239, 230, .22)' }],
+    { duration: 650, easing: 'cubic-bezier(.2, .8, .2, 1)' }
+  );
+}
+
+function start() {
+  hud.classList.add('is-quiet');
+  greet.classList.remove('is-shown');
+  greet.hidden = true;
+  num.hidden = false;
+  go.hidden = true;
+  state = 'counting';
+  clock = 0;
+  setNumber(10);
+  tickBurst(10);
+}
+
+// 倒數每一秒放一發：n 從 10 到 1，煙火一秒比一秒大、火花一秒比一秒多
+function tickBurst(n) {
+  const grow = (11 - n) / 10;             // 0.1 → 1
+  const size = 0.45 + grow * 0.9;         // 0.54 → 1.35
+  burst(rand(W * 0.2, W * 0.8), rand(H * 0.18, H * 0.42), pick(TYPES), pick(COLORS), size);
+  // 最後三秒多加一發，節奏更緊湊
+  if (n <= 3) burst(rand(W * 0.15, W * 0.85), rand(H * 0.15, H * 0.4), pick(TYPES), pick(COLORS), size * 0.8);
+}
+
+function startFinale() {
+  state = 'finale';
+  clock = 0;
+  num.hidden = true;
+  greet.hidden = false;
+  // 先讓 hidden 拿掉的畫面生效，下一幀再加上 class，淡入的 transition 才會出現
+  requestAnimationFrame(() => requestAnimationFrame(() => greet.classList.add('is-shown')));
+  // 零點那一刻：正中央一發大的，加上兩側的圓環
+  burst(W * 0.5, H * 0.32, 'chrysanthemum', '#ffc94a', 1.6);
+  burst(W * 0.25, H * 0.28, 'ring', pick(COLORS), 1.1);
+  burst(W * 0.75, H * 0.28, 'ring', pick(COLORS), 1.1);
+}
+
+function updateTimeline() {
+  clock++;
+  if (state === 'counting') {
+    // 每滿 60 步換下一個數字；數完 1 之後再過一秒就是零點
+    const n = 10 - Math.floor(clock / STEP);
+    if (n !== shown) {
+      if (n >= 1) { setNumber(n); tickBurst(n); }
+      else startFinale();
+    }
+  } else if (state === 'finale') {
+    // 終場：5 秒內不停發射，火箭從底部升空會晚一點炸，所以前面再穿插直接炸開的
+    if (clock % (reduceMotion ? 24 : 7) === 0 && clock < FINALE) {
+      launch(rand(W * 0.1, W * 0.9), rand(H * 0.12, H * 0.45));
+    }
+    if (clock % (reduceMotion ? 45 : 20) === 10 && clock < FINALE) {
+      burst(rand(W * 0.1, W * 0.9), rand(H * 0.12, H * 0.4), pick(TYPES), pick(COLORS), rand(0.8, 1.3));
+    }
+    // 最後一批火箭大約 1 秒後才炸，等它們炸完再出現「再來一次」
+    if (clock >= FINALE + 90) {
+      state = 'done';
+      go.textContent = '再來一次';
+      go.hidden = false;
+    }
+  } else if (!reduceMotion && clock % 110 === 0) {
+    // 還沒開始（或已經結束）時，偶爾放一發小的，畫面才不會空空的
+    burst(rand(W * 0.2, W * 0.8), rand(H * 0.15, H * 0.4), pick(['peony', 'ring', 'chrysanthemum']), pick(COLORS), 0.5);
+  }
+}
+
+// ---------- 每一幀 ----------
+// 物理固定以每秒 60 步計算，120Hz 螢幕不會變快、卡頓時也不會變慢
+let last = performance.now();
+let acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  requestAnimationFrame(loop);
+}
+
+let fadeTick = 0;
+function step() {
+  updateTimeline();
+
+  // 不整片清掉，而是把舊畫面慢慢擦淡，留下殘影
+  ctx.globalCompositeOperation = 'destination-out';
+  // 透明度只有 0～255 的整數：每步乘上 0.78 再四捨五入，剩 1、2 時會卡住、永遠擦不掉，
+  // 畫面會慢慢累積淡淡的圓圈。所以每 12 步擦重一次，把這些殘影清乾淨。
+  ctx.fillStyle = ++fadeTick % 12 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    ctx.globalAlpha = 0.18 * f.life;
+    ctx.drawImage(glow, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+    f.life -= 0.08;
+    if (f.life <= 0) flashes.splice(i, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.x += r.vx; r.y += r.vy; r.vy += GRAVITY;
+    spark(r.x, r.y, rand(-0.3, 0.3), rand(0.5, 1.2), { color: '#ffd9a0', maxLife: 18, drag: 0.9, g: 0.3, size: 1.2 });
+    ctx.fillStyle = '#fff1d6';
+    ctx.fillRect(r.x - 1.5, r.y - 1.5, 3, 3);
+    if (r.vy >= 0) { burst(r.x, r.y, r.type, r.color, r.size); rockets.splice(i, 1); }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.px = p.x; p.py = p.y;
+    p.vx *= p.drag; p.vy = p.vy * p.drag + GRAVITY * p.g;
+    p.x += p.vx; p.y += p.vy;
+    p.life++;
+    const t = 1 - p.life / p.maxLife;
+    if (t <= 0) { particles.splice(i, 1); continue; }
+    let alpha = Math.min(1, t * 1.6);
+    if (p.flicker && Math.random() < 0.25) alpha *= 0.3;
+    ctx.globalAlpha = alpha;
+    if (p.trail) {
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + t * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+requestAnimationFrame(loop);
+
+// ---------- 互動 ----------
+go.addEventListener('click', start);
+
+// ---------- 距離真正的 2027 年還有多久 ----------
+// 台北時間 2027-01-01 00:00 是 UTC+8，換成 UTC 就是 2026-12-31 16:00。
+// 用 Date.UTC 算，不管看的人電腦設在哪個時區，倒數都對準台灣的跨年。
+const NEW_YEAR = Date.UTC(2026, 11, 31, 16, 0, 0);   // 月份從 0 開始算，11 是十二月
+const untilEl = document.getElementById('until');
+const pad = (n) => String(n).padStart(2, '0');
+function updateUntil() {
+  const left = NEW_YEAR - Date.now();
+  if (left <= 0) { untilEl.textContent = '2027 年到了！'; return; }
+  const total = Math.floor(left / 1000);
+  const days = Math.floor(total / 86400);
+  const hms = `${pad(Math.floor(total % 86400 / 3600))}:${pad(Math.floor(total % 3600 / 60))}:${pad(total % 60)}`;
+  untilEl.textContent = days > 0 ? `距離 2027 年還有 ${days} 天 ${hms}` : `距離 2027 年還有 ${hms}`;
+}
+updateUntil();
+setInterval(updateUntil, 250);   // 一秒更新四次，秒數跳動才不會忽快忽慢
+
+// 一打開先放一發，iframe 裡不會是一片黑
+burst(W * 0.5, H * 0.3, 'peony', pick(COLORS), 0.6);
+</script>
+</body>
+</html>
