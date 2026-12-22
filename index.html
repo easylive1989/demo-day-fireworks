@@ -8,19 +8,18 @@
 <link rel="icon" href="favicon.svg">
 <style>
   :root {
-    --night: #17143f;
-    --deep: #0b0920;
-    --ink: #f4efe6;
-    --muted: #a9a3c9;
-    --line: rgba(244, 239, 230, .12);
-    --sodium: #ffc94a;
+    --paper: #faf9f5;
+    --ink: #141413;
+    --muted: #6b6a63;
+    --line: #d6d3c7;
+    --clay: #b04f2c;
+    --clay-hover: #96411f;
   }
   * { box-sizing: border-box; }
-  html { background: var(--deep); }
+  html { background: var(--paper); }
   body {
     margin: 0;
     color: var(--ink);
-    background: radial-gradient(140% 60% at 50% 0%, var(--night), var(--deep) 75%) no-repeat;
     font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
     line-height: 1.6;
   }
@@ -34,11 +33,12 @@
   .lede + .lede { margin-top: 10px; }
   .cta {
     display: inline-block; margin-top: 18px; padding: 10px 18px; border-radius: 999px;
-    background: var(--sodium); color: #231a00; font-weight: 600; text-decoration: none;
+    background: var(--clay); color: #fff; font-weight: 600; text-decoration: none;
   }
+  .cta:hover { background: var(--clay-hover); }
   .stage {
     position: relative; height: 300px; border-radius: 14px; overflow: hidden;
-    border: 1px solid var(--line); background: var(--deep);
+    border: 1px solid var(--line); background: #0b0920;
   }
   .stage iframe { width: 100%; height: 100%; border: 0; display: block; }
   .list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
@@ -46,21 +46,21 @@
     display: grid; grid-template-columns: 14px 1fr auto; gap: 4px 14px; align-items: baseline;
     padding: 16px 4px; border-bottom: 1px solid var(--line);
   }
-  .spark { width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px var(--c); align-self: center; }
+  .spark { width: 9px; height: 9px; border-radius: 50%; background: var(--c); align-self: center; }
   .item h2 { margin: 0; font-size: 18px; font-weight: 600; }
   .item h2 a { text-decoration: none; }
   .item h2 a::after { content: ""; position: absolute; inset: 0; }
   .item { position: relative; }
-  .item:hover h2 a, .item h2 a:focus-visible { color: var(--sodium); }
+  .item:hover h2 a, .item h2 a:focus-visible { color: var(--clay); }
   .play, .skill { grid-column: 2; margin: 0; font-size: 14px; }
-  .play { color: var(--ink); opacity: .85; }
+  .play { color: var(--ink); }
   .skill { color: var(--muted); font-size: 13px; }
   .source {
     grid-column: 3; grid-row: 1; position: relative; z-index: 1;
     font-size: 13px; color: var(--muted); text-decoration: none;
   }
   .source:hover, .source:focus-visible { color: var(--ink); text-decoration: underline; }
-  a:focus-visible { outline: 2px solid var(--sodium); outline-offset: 3px; border-radius: 4px; }
+  a:focus-visible { outline: 2px solid var(--clay); outline-offset: 3px; border-radius: 4px; }
   footer { margin-top: 36px; font-size: 13px; color: var(--muted); }
 </style>
 </head>
@@ -90,16 +90,16 @@
 <script>
 // 範例清單：路徑、名稱、怎麼玩、示範的技巧、代表色
 const SAMPLES = [
-  ['chrysanthemum', '菊花與牡丹', '點畫面，煙火飛到那裡炸開', '粒子系統、重力與空氣阻力、殘影', '#ff5a6e'],
-  ['text', '寫字煙火', '輸入文字，煙火拼出那幾個字', '把文字畫在隱藏畫布上取點', '#ffc94a'],
-  ['countdown', '跨年倒數', '按開始，倒數十秒迎接新年', '時間軸編排、終場齊放', '#ff9a3c'],
-  ['pentatonic', '五聲音階', '點不同位置，放出不同音高的煙火', 'Web Audio 合成音效', '#b88cff'],
-  ['sparkler', '仙女棒', '用手指在畫面上揮舞寫字', '長曝光光軌、拖曳事件', '#ffc94a'],
-  ['fuse', '引信', '畫一條線，火花沿著線燒過去再爆炸', '沿路徑移動、路徑長度計算', '#ff9a3c'],
-  ['shapes', '形狀煙火', '選愛心、星星或圓環，點畫面發射', '參數方程式畫形狀', '#ff5a6e'],
-  ['orbit', '立體煙火', '拖曳旋轉視角，看煙火的立體結構', '3D 投影、透視', '#63c5ff'],
-  ['terminal', '終端機煙火', '在終端機輸入指令放煙火', '用字元畫圖、鍵盤事件', '#7ee2a8'],
-  ['riverside', '河岸煙火秀', '坐著看一場自動編排的煙火秀', '編排腳本、水面倒影', '#63c5ff'],
+  ['chrysanthemum', '菊花與牡丹', '點畫面，煙火飛到那裡炸開', '粒子系統、重力與空氣阻力、殘影', '#a8446a'],
+  ['text', '寫字煙火', '輸入文字，煙火拼出那幾個字', '把文字畫在隱藏畫布上取點', '#c98a1b'],
+  ['countdown', '跨年倒數', '按開始，倒數十秒迎接新年', '時間軸編排、終場齊放', '#d97757'],
+  ['pentatonic', '五聲音階', '點不同位置，放出不同音高的煙火', 'Web Audio 合成音效', '#7d62a8'],
+  ['sparkler', '仙女棒', '用手指在畫面上揮舞寫字', '長曝光光軌、拖曳事件', '#c98a1b'],
+  ['fuse', '引信', '畫一條線，火花沿著線燒過去再爆炸', '沿路徑移動、路徑長度計算', '#d97757'],
+  ['shapes', '形狀煙火', '選愛心、星星或圓環，點畫面發射', '參數方程式畫形狀', '#a8446a'],
+  ['orbit', '立體煙火', '拖曳旋轉視角，看煙火的立體結構', '3D 投影、透視', '#3a6d9f'],
+  ['terminal', '終端機煙火', '在終端機輸入指令放煙火', '用字元畫圖、鍵盤事件', '#5a6e40'],
+  ['riverside', '河岸煙火秀', '坐著看一場自動編排的煙火秀', '編排腳本、水面倒影', '#3a6d9f'],
 ];
 
 const list = document.getElementById('list');
